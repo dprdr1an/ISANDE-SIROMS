@@ -86,18 +86,15 @@ REPORTS (Operations Manager)
 
   PDF exports (Reports > PDF reports tab, plus buttons on the related cards):
     Room Occupancy Report ............ A4 portrait  (snapshot at export time)
-    Room Turnover Report ............. A4 landscape
     Housekeeping Performance Report .. A4 landscape
     Maintenance Operations Report .... A4 landscape
-    Staff Productivity Report ........ A4 landscape
     Payment Transaction Report ....... A4 landscape
   "Export summary PDF" (page header) replaces the old summary CSV and keeps
   the same metrics (from GET /api/reports/summary).
   Files download as SIROMS_<Report>_<date>.pdf. The PDFs are drawn in the
   browser from the latest /api/state data (no library, no network, no new
   server endpoint). They use the period selected on the Reports page where
-  records are dated, and label anything SIROMS does not record ("Not
-  available", "Not measurable", "—") instead of estimating it. Amounts are
+  records are dated, and contain only figures SIROMS records. Amounts are
   written as "PHP 1,800.00" because the standard PDF fonts have no peso sign.
   The transaction, incident and inventory CSV exports are unchanged.
 

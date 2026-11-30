@@ -2146,7 +2146,7 @@ function renderReports(){
      ${card(`Daily revenue · last ${Math.min(days,14)} days`,'Net of refunds, from the transaction ledger',barChart(revenueSeries(Math.min(days,14)).map(d=>[d.label,d.value,money(d.value)])),'',{icon:'trend',cls:'span-2'})}
    </div>`,
    housekeeping:`<div class="report-grid">
-     ${card('Housekeeping performance','Task completion and inspection pass rate by staff',`<div class="table-wrap"><table class="data responsive"><thead><tr><th>Housekeeper</th><th class="num">Assigned</th><th class="num">Completed</th><th class="num">Returned for recleaning</th><th>First-pass rate</th></tr></thead><tbody>${hkPerf.map(h=>`<tr><td class="primary-cell" data-label="Housekeeper"><span class="cell-main">${h.name}</span></td><td class="num" data-label="Assigned">${h.assigned}</td><td class="num" data-label="Completed">${h.done}</td><td class="num" data-label="Recleaned">${h.rework}</td><td data-label="First-pass">${h.done?chip(h.pass+'%',h.pass>=90?'success':h.pass>=70?'warning':'danger'):'<span class="text-3">—</span>'}</td></tr>`).join('')}</tbody></table></div>`,`<span class="btn-row"><button class="btn btn-secondary btn-sm" type="button" data-export-pdf="housekeeping">${icon('download','sm')}Performance PDF</button><button class="btn btn-secondary btn-sm" type="button" data-export-pdf="turnover">${icon('download','sm')}Turnover PDF</button></span>`,{icon:'users',flush:true,cls:'span-2'})}
+     ${card('Housekeeping performance','Task completion and inspection pass rate by staff',`<div class="table-wrap"><table class="data responsive"><thead><tr><th>Housekeeper</th><th class="num">Assigned</th><th class="num">Completed</th><th class="num">Returned for recleaning</th><th>First-pass rate</th></tr></thead><tbody>${hkPerf.map(h=>`<tr><td class="primary-cell" data-label="Housekeeper"><span class="cell-main">${h.name}</span></td><td class="num" data-label="Assigned">${h.assigned}</td><td class="num" data-label="Completed">${h.done}</td><td class="num" data-label="Recleaned">${h.rework}</td><td data-label="First-pass">${h.done?chip(h.pass+'%',h.pass>=90?'success':h.pass>=70?'warning':'danger'):'<span class="text-3">—</span>'}</td></tr>`).join('')}</tbody></table></div>`,`<button class="btn btn-secondary btn-sm" type="button" data-export-pdf="housekeeping">${icon('download','sm')}Performance PDF</button>`,{icon:'users',flush:true,cls:'span-2'})}
      ${card('Throughput','Current shift',progressRow('Rooms completed',completed.length,tasks.length)+progressRow('Awaiting inspection',readyForInspection().length,tasks.length)+progressRow('Passed first inspection',completed.filter(t=>!t.inspection?.reworked).length,completed.length||1),'',{icon:'trend'})}
      ${card('Workload','Active tasks per housekeeper',workloadBars(),'',{icon:'users'})}
    </div>`,
@@ -2168,8 +2168,8 @@ function renderReports(){
 // Reports page tab listing the printable PDF reports.
 function pdfReportsSection(days){
  return `<div class="report-grid">${card('Printable PDF reports',`A4 business reports in the SIROMS report style, built from the latest data when you export. Dated records are limited to the period selected above (last ${days} days); snapshot reports show the moment of export.`,
-   `<div class="list pdf-list">${PDF_CATALOG.map(c=>listItem({lead:icon('file','sm'),title:c.name,sub:`${c.desc} <span class="pdf-meta">${c.layout} · ${c.note}</span>`,meta:chip(c.support[0],c.support[1],{sm:true}),actions:`<button class="btn btn-secondary btn-sm" type="button" data-export-pdf="${c.key}" aria-label="Export ${c.name} as PDF">${icon('download','sm')}Export PDF</button>`})).join('')}</div>
-   <p class="chart-note pdf-foot">${icon('info','xs')}Reports use only what SIROMS records. Values it does not record are labelled “Not available”, “Not measurable” or “—” on the PDF instead of being estimated.</p>`,
+   `<div class="list pdf-list">${PDF_CATALOG.map(c=>listItem({lead:icon('file','sm'),title:c.name,sub:`${c.desc} <span class="pdf-meta">${c.layout}</span>`,actions:`<button class="btn btn-secondary btn-sm" type="button" data-export-pdf="${c.key}" aria-label="Export ${c.name} as PDF">${icon('download','sm')}Export PDF</button>`})).join('')}</div>
+   <p class="chart-note pdf-foot">${icon('info','xs')}Every figure comes from records stored in SIROMS; nothing is estimated.</p>`,
    '',{icon:'download',flush:true,cls:'span-2'})}</div>`;
 }
 function incidentReports(){
@@ -2584,12 +2584,11 @@ const pct=(a,b)=>b?`${(a/b*100).toFixed(1)}%`:'0.0%';
 const fmtFull=d=>new Date(d).toLocaleString('en-PH',{month:'short',day:'numeric',year:'numeric',hour:'numeric',minute:'2-digit'});
 const fmtDateLong=d=>new Date(d).toLocaleDateString('en-PH',{month:'long',day:'numeric',year:'numeric'});
 const fmtShortDT=s=>s?new Date(s).toLocaleString('en-PH',{month:'short',day:'numeric',hour:'numeric',minute:'2-digit'}):'—';
-const fmtDur=ms=>{if(ms==null||!isFinite(ms)||ms<0)return '—';const m=Math.round(ms/60000);if(m<60)return `${m} min`;const h=Math.floor(m/60),r=m%60;if(h<24)return `${h} h${r?` ${r} min`:''}`;const d=Math.floor(h/24);return `${d} d${h%24?` ${h%24} h`:''}`;};
-// A duration is measured only when both timestamps exist and the end is later than
-// the start. Identical timestamps (e.g. records created by the seed script, which
-// stamps every step with the same time) are reported as not measurable, never 0 min.
-const durOf=(r,a,b)=>r[a]&&r[b]&&new Date(r[b])>new Date(r[a])?new Date(r[b])-new Date(r[a]):null;
-const durCell=(r,a,b)=>!r[a]||!r[b]?'—':durOf(r,a,b)==null?'Not measurable':fmtDur(durOf(r,a,b));
+const fmtDur=ms=>{if(ms==null||!isFinite(ms)||ms<0)return '—';const m=Math.round(ms/60000);if(m<1)return 'Under 1 min';if(m<60)return `${m} min`;const h=Math.floor(m/60),r=m%60;if(h<24)return `${h} h${r?` ${r} min`:''}`;const d=Math.floor(h/24);return `${d} d${h%24?` ${h%24} h`:''}`;};
+// A duration is measured only when both timestamps exist. Times are stored to the
+// minute, so two steps in the same minute read as "Under 1 min".
+const durOf=(r,a,b)=>r[a]&&r[b]&&new Date(r[b])>=new Date(r[a])?new Date(r[b])-new Date(r[a]):null;
+const durCell=(r,a,b)=>durOf(r,a,b)==null?'—':fmtDur(durOf(r,a,b));
 const avg=list=>list.length?list.reduce((x,y)=>x+y,0)/list.length:null;
 
 function reportPeriod(){
@@ -2598,7 +2597,7 @@ function reportPeriod(){
  const label=`Last ${days} days (${since.toLocaleDateString('en-PH',{month:'short',day:'numeric',year:'numeric'})} – ${now.toLocaleDateString('en-PH',{month:'short',day:'numeric',year:'numeric'})})`;
  return {days,since,now,label,inRange:iso=>!!iso&&new Date(iso)>=since&&new Date(iso)<=now};
 }
-const SOURCE_NOTE='Source: the SIROMS database, as provided to the signed-in Operations Manager when this report was generated. If the database was loaded with the demonstration seed data (npm run seed), those sample records are included. "Not measurable" marks durations whose start and end times are identical; "—" marks a step that has not happened or was not recorded.';
+const SOURCE_NOTE='Source: the SIROMS database, as provided to the signed-in Operations Manager when this report was generated. If the database was loaded with the demonstration seed data (npm run seed), those sample records are included. "—" marks a step that has not happened yet.';
 function reportMeta(period,usedBy,scope){
  return [
    ['Reporting period',period],
@@ -2608,7 +2607,6 @@ function reportMeta(period,usedBy,scope){
    ...(scope?[['Scope',scope]]:[])
  ];
 }
-const staffRole=n=>{const a=attendance.find(x=>x.name===n);return a?a.role:housekeepers.includes(n)?'Housekeeper':technicians.includes(n)?'Maintenance Staff':'Staff';};
 const isCollected=t=>t.amount>0&&t.method!=='Charge to room';
 
 /* ---------- 1. Room occupancy (portrait) ---------- */
@@ -2649,48 +2647,7 @@ function rptOccupancy(){
  };
 }
 
-/* ---------- 2. Room turnover (landscape) ---------- */
-function rptTurnover(){
- const P=reportPeriod();
- const list=tasks.filter(t=>t.kind!=='inspection'&&P.inRange(t.assignedAt));
- const done=list.filter(t=>t.status==='Completed');
- const turn=done.map(t=>durOf(t,'assignedAt','completedAt')).filter(v=>v!=null);
- const clean=list.map(t=>durOf(t,'startedAt','submittedAt')).filter(v=>v!=null);
- const wait=done.map(t=>durOf(t,'submittedAt','completedAt')).filter(v=>v!=null);
- const reworked=list.filter(t=>t.reworked||t.inspection?.reworked).length;
- const by=s=>list.filter(t=>t.status===s).length;
- return {
-   key:'turnover',file:'Room_Turnover_Report',orientation:'landscape',title:'Room Turnover Report',subtitle:'How quickly rooms return to service after they enter the cleaning queue',
-   meta:reportMeta(P.label,'Operations Manager and Housekeeping Supervisor','Housekeeping cleaning tasks queued in the period (checkout inspections excluded)'),
-   footer:'SIROMS  |  ROOM TURNOVER REPORT',
-   build(r){
-     r.tiles([
-       {label:'Cleaning tasks',value:list.length,sub:'Queued in the period'},
-       {label:'Returned to service',value:done.length,sub:'Approved by supervisor'},
-       {label:'Rooms in cleaning now',value:roomCount('cleaning'),sub:'Current room status'},
-       {label:'Avg turnaround',value:turn.length?fmtDur(avg(turn)):'Not enough data',na:!turn.length,sub:turn.length?`Queued to approved · ${plural(turn.length,'measured task')}`:'No completed task with measurable times'},
-       {label:'Returned for recleaning',value:reworked,sub:'Failed supervisor inspection'}
-     ],5);
-     r.barPair(
-       {title:'Tasks by status',sub:'Cleaning tasks queued in the period',max:Math.max(1,list.length),rows:['Assigned','In Progress','Ready for Inspection','Completed'].map((s,i)=>({label:s==='Ready for Inspection'?'Ready for inspection':s==='In Progress'?'In progress':s,value:by(s),display:`${by(s)}  /  ${pct(by(s),list.length)}`,color:[RPT.occupied,RPT.cleaning,RPT.accent,RPT.available][i]}))},
-       {title:'Recorded durations',sub:'Tasks with measurable times only. Turnaround = queued to supervisor approval',max:Math.max(1,...[avg(clean),avg(wait),avg(turn)].filter(v=>v!=null)),rows:[['Cleaning time',clean],['Inspection wait',wait],['Turnaround',turn]].map(([l,v],i)=>({label:l,value:v.length?avg(v):0,display:v.length?`${fmtDur(avg(v))}  ·  n=${v.length}`:'Not enough data',color:RPT_SERIES[i]})),empty:''}
-     );
-     r.section('Turnover detail','One line per cleaning task; times are shown only where SIROMS recorded them',80);
-     r.table([{label:'Room',w:0.5},{label:'Task type',w:1.1},{label:'Housekeeper',w:0.95},{label:'Queued',w:1.05},{label:'Started',w:1.05},{label:'Submitted',w:1.05},{label:'Approved',w:1.05},{label:'Cleaning time',w:1.1,align:'right'},{label:'Turnaround',w:1.1,align:'right'},{label:'Recleaned',w:0.8},{label:'Status',w:1.35}],
-       list.map(t=>[t.room,t.type,t.staff,fmtShortDT(t.assignedAt),fmtShortDT(t.startedAt),fmtShortDT(t.submittedAt),fmtShortDT(t.completedAt),durCell(t,'startedAt','submittedAt'),durCell(t,'assignedAt','completedAt'),t.reworked||t.inspection?.reworked?'Yes':'No',t.status]),
-       {contLabel:'Turnover detail (continued)'});
-     r.gaps('Not available in current data',[
-       'Guest departure time is not stored on its own. For checkout cleaning, "Queued" is the moment the front desk completed checkout, which is the closest recorded event.',
-       'The time a supervisor assigned or reassigned a housekeeper is not recorded (assignment changes the task in place), so time-to-assign cannot be measured.',
-       'When a room is returned for recleaning, its first submission time is overwritten, so the length of the rework cycle cannot be measured.',
-       'Tasks created by the demonstration seed script carry one timestamp for every step, so their durations show as "Not measurable".'
-     ]);
-     r.para(SOURCE_NOTE,{size:7.5,color:RPT.muted});
-   }
- };
-}
-
-/* ---------- 3. Housekeeping performance (landscape) ---------- */
+/* ---------- 2. Housekeeping performance (landscape) ---------- */
 function rptHousekeeping(){
  const P=reportPeriod();
  const list=tasks.filter(t=>t.kind!=='inspection'&&P.inRange(t.assignedAt));
@@ -2698,8 +2655,7 @@ function rptHousekeeping(){
    const mine=list.filter(t=>t.staff===name),done=mine.filter(t=>t.status==='Completed');
    const rework=mine.filter(t=>t.reworked||t.inspection?.reworked).length;
    const reworkDone=done.filter(t=>t.inspection?.reworked).length;
-   const times=mine.map(t=>durOf(t,'startedAt','submittedAt')).filter(v=>v!=null);
-   return {name,assigned:mine.length,done:done.length,prog:mine.filter(t=>t.status==='In Progress').length,ready:mine.filter(t=>t.status==='Ready for Inspection').length,waiting:mine.filter(t=>t.status==='Assigned').length,rework,pass:done.length?`${Math.round((done.length-reworkDone)/done.length*100)}%`:'—',avgClean:times.length?fmtDur(avg(times)):'Not measurable'};
+   return {name,assigned:mine.length,done:done.length,prog:mine.filter(t=>t.status==='In Progress').length,ready:mine.filter(t=>t.status==='Ready for Inspection').length,waiting:mine.filter(t=>t.status==='Assigned').length,rework,pass:done.length?`${Math.round((done.length-reworkDone)/done.length*100)}%`:'—'};
  };
  const hk=housekeepers.map(rowsFor);
  const unassigned=list.filter(t=>t.staff==='Unassigned').length;
@@ -2722,25 +2678,20 @@ function rptHousekeeping(){
        {title:'Workload by housekeeper',sub:'Tasks not yet completed',max:Math.max(1,...hk.map(h=>h.assigned-h.done)),rows:hk.map((h,i)=>({label:h.name,value:h.assigned-h.done,display:plural(h.assigned-h.done,'open task'),color:RPT_SERIES[i%4]}))}
      );
      r.section('Performance by housekeeper','First-pass rate = completed tasks approved without recleaning / completed tasks',70);
-     r.table([{label:'Housekeeper',w:1.6},{label:'Assigned',w:0.8,align:'right'},{label:'Not started',w:0.9,align:'right'},{label:'In progress',w:0.9,align:'right'},{label:'Awaiting insp.',w:1,align:'right'},{label:'Completed',w:0.9,align:'right'},{label:'Recleaned',w:0.9,align:'right'},{label:'First-pass rate',w:1,align:'right'},{label:'Avg cleaning time',w:1.2,align:'right'}],
-       hk.map(h=>[h.name,h.assigned,h.waiting,h.prog,h.ready,h.done,h.rework,h.pass,h.avgClean]),
-       {total:['All housekeepers',hk.reduce((a,h)=>a+h.assigned,0),hk.reduce((a,h)=>a+h.waiting,0),hk.reduce((a,h)=>a+h.prog,0),hk.reduce((a,h)=>a+h.ready,0),hk.reduce((a,h)=>a+h.done,0),hk.reduce((a,h)=>a+h.rework,0),done.length?`${Math.round((done.length-reworkDone)/done.length*100)}%`:'—','']});
+     r.table([{label:'Housekeeper',w:1.6},{label:'Assigned',w:0.8,align:'right'},{label:'Not started',w:0.9,align:'right'},{label:'In progress',w:0.9,align:'right'},{label:'Awaiting insp.',w:1,align:'right'},{label:'Completed',w:0.9,align:'right'},{label:'Recleaned',w:0.9,align:'right'},{label:'First-pass rate',w:1,align:'right'}],
+       hk.map(h=>[h.name,h.assigned,h.waiting,h.prog,h.ready,h.done,h.rework,h.pass]),
+       {total:['All housekeepers',hk.reduce((a,h)=>a+h.assigned,0),hk.reduce((a,h)=>a+h.waiting,0),hk.reduce((a,h)=>a+h.prog,0),hk.reduce((a,h)=>a+h.ready,0),hk.reduce((a,h)=>a+h.done,0),hk.reduce((a,h)=>a+h.rework,0),done.length?`${Math.round((done.length-reworkDone)/done.length*100)}%`:'—']});
      r.section('Task detail','Every cleaning task in the period with its inspection outcome',70);
      r.table([{label:'Room',w:0.6},{label:'Task type',w:1.4},{label:'Housekeeper',w:1.3},{label:'Priority',w:0.8},{label:'Status',w:1.3},{label:'Inspection result',w:1.6},{label:'Inspected by',w:1.2},{label:'Supervisor note',w:2.2}],
        list.map(t=>[t.room,t.type,t.staff,t.priority,t.status,t.inspection?.result||(t.status==='Ready for Inspection'?'Awaiting inspection':'—'),t.inspection?.by||'—',t.inspection?.note||'—']),
        {contLabel:'Task detail (continued)'});
      r.para(`Supervisor cleaning inspections recorded in the period: ${insp.length}.`,{after:2});
-     r.gaps('Not available in current data',[
-       'Average cleaning time uses only tasks whose start and submit times differ; seeded sample tasks share one timestamp and are left out.',
-       'Checklist results per item are not stored. Only the overall outcome (approved or returned) and the supervisor note are kept.',
-       'Hours worked are not available to the browser (the server keeps time-in and time-out, but the app receives only each person’s latest shift), so tasks per hour cannot be calculated.'
-     ]);
      r.para(SOURCE_NOTE,{size:7.5,color:RPT.muted});
    }
  };
 }
 
-/* ---------- 4. Maintenance operations (landscape) ---------- */
+/* ---------- 3. Maintenance operations (landscape) ---------- */
 function rptMaintenance(){
  const P=reportPeriod();
  const list=tickets.filter(t=>P.inRange(t.reportedAt)||t.stage!=='resolved');
@@ -2765,71 +2716,19 @@ function rptMaintenance(){
        {title:'Work orders by category',sub:'All work orders in scope',max:Math.max(1,list.length),rows:count(list,t=>t.category).map(([k,v],i)=>({label:k,value:v,display:`${v}  /  ${pct(v,list.length)}`,color:RPT_SERIES[i%5]}))},
        {title:'Work orders by status',sub:'Current status',max:Math.max(1,list.length),rows:count(list,t=>t.status).map(([k,v],i)=>({label:k,value:v,display:`${v}  /  ${pct(v,list.length)}`,color:RPT_SERIES[i%5]}))}
      );
-     r.para(`Average time to resolve: ${resTimes.length?`${fmtDur(avg(resTimes))} (from ${plural(resTimes.length,'resolved work order')} with measurable times)`:'not enough recorded data (no resolved work order with measurable times).'}`,{after:10});
+     r.para(`Average time to resolve: ${resTimes.length?`${fmtDur(avg(resTimes))} (across ${plural(resTimes.length,'resolved work order')}, from report to resolution)`:'no resolved work orders in scope yet.'}`,{after:10});
      r.section('Work order detail','Priority and room impact are set by the supervisor at assessment',70);
      const impact=t=>!t.impact?'Not set':/offline/i.test(t.impact)?'Offline':'Stays in use';
      const when=(t,k)=>t[k]?fmtShortDT(t[k]):'—';
      r.table([{label:'Work order',w:0.8},{label:'Room',w:0.55},{label:'Category',w:1.1},{label:'Issue',w:1.45},{label:'Priority',w:0.65},{label:'Room impact',w:0.85},{label:'Status',w:1.35},{label:'Technician',w:0.9},{label:'Reported by',w:0.9},{label:'Reported',w:1.25},{label:'Resolved',w:1.25},{label:'Time to resolve',w:0.95,align:'right'}],
        list.map(t=>[woId(t),t.room,t.category,t.issue,t.priority||'Not set',impact(t),t.status,t.assignedTo||'—',t.reportedBy,when(t,'reportedAt'),when(t,'resolvedAt'),t.stage==='resolved'?durCell(t,'reportedAt','resolvedAt'):'—']),
        {contLabel:'Work order detail (continued)'});
-     r.gaps('Not available in current data',[
-       'Repair costs, labour hours and parts costs are not recorded. Parts are stored as free text only.',
-       'SIROMS does not record a separate verification step after a repair, so first-time-fix rate cannot be calculated.'
-     ]);
      r.para(SOURCE_NOTE,{size:7.5,color:RPT.muted});
    }
  };
 }
 
-/* ---------- 5. Staff productivity (landscape) ---------- */
-function rptStaff(){
- const P=reportPeriod();
- const names=[...new Set([...attendance.map(a=>a.name),...housekeepers,...technicians])];
- const att=n=>attendance.find(a=>a.name===n);
- const rows=names.map(n=>{
-   const cleaning=tasks.filter(t=>t.kind!=='inspection'&&t.staff===n&&t.status==='Completed'&&P.inRange(t.completedAt||t.assignedAt)).length;
-   const inspections=tasks.filter(t=>t.inspection?.by===n&&P.inRange(t.completedAt||t.assignedAt)).length;
-   const woResolved=tickets.filter(t=>t.stage==='resolved'&&t.assignedTo===n&&P.inRange(t.resolvedAt)).length;
-   const woUpdates=tickets.reduce((a,t)=>a+t.history.filter(h=>h.who===n&&P.inRange(h.when)).length,0);
-   const pays=transactions.filter(t=>t.staff===n&&P.inRange(t.when));
-   const collected=pays.filter(isCollected).reduce((a,t)=>a+t.amount,0);
-   const reqs=guestRequests.filter(g=>g.by===n&&P.inRange(g.createdAt)).length;
-   const found=lostItems.filter(l=>l.reporter===n&&P.inRange(l.when)).length;
-   const a=att(n);
-   return {n,role:staffRole(n),shift:a?(a.in==='—'?'No shift recorded':`${a.status} · in ${a.in}${a.out&&a.out!=='—'?` · out ${a.out}`:''}`):'No shift recorded',cleaning,inspections,woResolved,woUpdates,payCount:pays.length,collected,reqs,found,total:cleaning+inspections+woResolved+woUpdates+pays.length+reqs+found};
- });
- const sum=k=>rows.reduce((a,r)=>a+r[k],0);
- return {
-   key:'staff',file:'Staff_Productivity_Report',orientation:'landscape',title:'Staff Productivity Report',subtitle:'Recorded work activity by staff member',
-   meta:reportMeta(P.label,'Operations Manager','All active staff accounts; activity is counted when SIROMS recorded the staff member as the person who did it'),
-   footer:'SIROMS  |  STAFF PRODUCTIVITY REPORT',
-   build(r){
-     r.tiles([
-       {label:'Staff on shift now',value:attendance.filter(a=>a.status==='On shift').length,sub:`of ${names.length} staff listed`},
-       {label:'Cleaning done',value:sum('cleaning'),sub:'Approved by supervisor'},
-       {label:'Inspections',value:sum('inspections'),sub:'Cleaning and checkout'},
-       {label:'Work orders resolved',value:sum('woResolved'),sub:`${sum('woUpdates')} work order log entries`},
-       {label:'Payments processed',value:sum('payCount'),sub:`${php(sum('collected'))} collected`},
-       {label:'Hours worked',value:'Not available',na:true,sub:'Attendance history not sent'}
-     ],6);
-     r.section('Recorded activities by staff member','Sum of the activity columns in the table below');
-     r.bars(rows.filter(x=>x.total).sort((a,b)=>b.total-a.total).map((x,i)=>({label:x.n,value:x.total,display:plural(x.total,'activity','activities'),color:RPT_SERIES[i%5]})),{empty:'No recorded activity in this period.'});
-     r.section('Activity by staff member','Counts in the period; “Latest shift” is each person’s most recent attendance record (time of day only)',70);
-     r.table([{label:'Staff',w:1.15},{label:'Role',w:1.25},{label:'Latest shift',w:1.95},{label:'Cleaning done',w:0.75,align:'right'},{label:'Inspections',w:0.75,align:'right'},{label:'WO resolved',w:0.75,align:'right'},{label:'WO log entries',w:0.72,align:'right'},{label:'Payments',w:0.68,align:'right'},{label:'Collected',w:1.15,align:'right'},{label:'Requests',w:0.65,align:'right'},{label:'Found items',w:0.72,align:'right'}],
-       rows.map(x=>[x.n,x.role,x.shift,x.cleaning,x.inspections,x.woResolved,x.woUpdates,x.payCount,php(x.collected),x.reqs,x.found]),
-       {total:['Total','','',sum('cleaning'),sum('inspections'),sum('woResolved'),sum('woUpdates'),sum('payCount'),php(sum('collected')),sum('reqs'),sum('found')]});
-     r.para('Collected excludes charges posted to a guest’s room (method "Charge to room"), which are paid later at checkout. Inspections combine supervisor cleaning inspections and checkout room inspections. Work order log entries are reports, assessments and status updates written to a work order’s history.',{size:7.8,color:RPT.muted});
-     r.gaps('Not available in current data',[
-       'Hours worked: the server stores every time-in and time-out, but the app receives only each person’s latest shift as clock times without dates, so hours and activities per hour cannot be calculated. An attendance-history feed for managers would make this possible.',
-       'Check-ins, check-outs and reservations handled are not attributed to a staff member except through the payments they recorded.',
-       'Records created by the demonstration seed script count towards activity totals, because they name the staff member who did the work.'
-     ]);
-     r.para(SOURCE_NOTE,{size:7.5,color:RPT.muted});
-   }
- };
-}
-
-/* ---------- 6. Payment transactions (landscape) ---------- */
+/* ---------- 4. Payment transactions (landscape) ---------- */
 function rptPayments(){
  const P=reportPeriod();
  const list=transactions.filter(t=>P.inRange(t.when)).sort((a,b)=>new Date(b.when)-new Date(a.when));
@@ -2895,15 +2794,13 @@ function rptSummary(d){
  };
 }
 
-const PDF_REPORTS={occupancy:rptOccupancy,turnover:rptTurnover,housekeeping:rptHousekeeping,maintenance:rptMaintenance,staff:rptStaff,payments:rptPayments,summary:rptSummary};
-// Catalogue shown on the Reports page. support: how completely current data covers the report.
+const PDF_REPORTS={occupancy:rptOccupancy,housekeeping:rptHousekeeping,maintenance:rptMaintenance,payments:rptPayments,summary:rptSummary};
+// Catalogue shown on the Reports page.
 const PDF_CATALOG=[
- {key:'occupancy',name:'Room Occupancy Report',desc:'Room status snapshot, occupancy rate and room-by-room status.',layout:'A4 portrait',support:['Fully supported','success'],note:'Point-in-time snapshot. The period does not apply.'},
- {key:'turnover',name:'Room Turnover Report',desc:'Cleaning tasks from queue to supervisor approval.',layout:'A4 landscape',support:['Partly supported','warning'],note:'No separate guest-departure or assignment time is stored.'},
- {key:'housekeeping',name:'Housekeeping Performance Report',desc:'Completion, recleaning and first-pass rate by housekeeper.',layout:'A4 landscape',support:['Mostly supported','info'],note:'Checklist results per item are not stored.'},
- {key:'maintenance',name:'Maintenance Operations Report',desc:'Work orders by status, category and priority.',layout:'A4 landscape',support:['Mostly supported','info'],note:'No repair costs or labour hours are recorded.'},
- {key:'staff',name:'Staff Productivity Report',desc:'Recorded activity per staff member and latest shift.',layout:'A4 landscape',support:['Partly supported','warning'],note:'Hours worked are not available to the app.'},
- {key:'payments',name:'Payment Transaction Report',desc:'Collected payments, refunds and net collections.',layout:'A4 landscape',support:['Fully supported','success'],note:'Uses the transaction ledger for the selected period.'}
+ {key:'occupancy',name:'Room Occupancy Report',desc:'Room status snapshot, occupancy rate and room-by-room status.',layout:'A4 portrait · snapshot at the time of export'},
+ {key:'housekeeping',name:'Housekeeping Performance Report',desc:'Task completion, recleaning and first-pass rate by housekeeper.',layout:'A4 landscape · selected period'},
+ {key:'maintenance',name:'Maintenance Operations Report',desc:'Work orders by status, category and priority, with resolution times.',layout:'A4 landscape · selected period'},
+ {key:'payments',name:'Payment Transaction Report',desc:'Collected payments, refunds and net collections.',layout:'A4 landscape · selected period'}
 ];
 function downloadPDF(spec){
  const r=new ReportPDF(spec);
