@@ -281,7 +281,7 @@ function openBackdrop(id){
  const el=$(id);if(el.__missing)return;
  if(!el.classList.contains('show')){el._returnFocus=document.activeElement;el.classList.add('show');overlayStack.push(id);}
  document.body.style.overflow='hidden';
- $('notificationPanel').classList.remove('show');
+ closeNotifications();
  setTimeout(()=>{
    const body=el.querySelector('.modal-body,.drawer-body')||el;
    const first=[...body.querySelectorAll('input:not([type=hidden]):not([readonly]):not([disabled]),select:not([disabled]),textarea')].find(x=>x.offsetParent!==null&&!x.closest('[hidden]'));
@@ -402,7 +402,7 @@ function leaveApp(message){
  currentUser=null;isTimedIn=false;
  [rooms,reservations,incidents,onlineBookings,tasks,tickets,guestRequests,lostItems,inventory,inventoryLog,restockRequests,transactions,notifications,attendance].forEach(a=>a.splice(0));
  document.body.classList.remove('logged-in','nav-open');document.body.classList.add('logged-out');
- $('employeePassword').value='';$('notificationPanel').classList.remove('show');
+ $('employeePassword').value='';closeNotifications();
  document.title='SIROMS · Siesta Spaces';
  if(message)showLoginError(message,'info');else $('loginError').classList.add('hidden');
  setTimeout(()=>$(($('employeePin').value?'employeePassword':'employeePin')).focus(),30);
@@ -412,7 +412,7 @@ let autoTimer=null;
 function startAutoRefresh(){
  stopAutoRefresh();
  autoTimer=setInterval(()=>{
-   if(document.hidden||!currentUser||overlayStack.length)return;
+   if(document.hidden||!currentUser||overlayStack.length||$('notificationPanel').classList.contains('show'))return;
    const a=document.activeElement;
    if(a&&/^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName))return;
    refresh().catch(()=>{});
@@ -498,7 +498,7 @@ function go(page){
  document.title=`${PAGE_META[page][0]} · SIROMS`;
  renderSiblingTabs();
  closeNav();
- $('notificationPanel').classList.remove('show');
+ closeNotifications();
  if(page==='dashboard')renderDashboard();
  if(page==='reservations')renderReservations();
  if(page==='rooms')renderRooms();
@@ -2096,7 +2096,7 @@ function renderTransactions(){
    REPORTS
    ============================================================ */
 let reportTab='overview';
-const REPORT_TABS=[['overview','Overview','chart'],['revenue','Revenue','wallet'],['housekeeping','Housekeeping','sparkle'],['maintenance','Maintenance & inventory','tool'],['requests','Guest requests','bell-desk'],['inspections','Inspections & damages','shield']];
+const REPORT_TABS=[['overview','Overview','chart'],['revenue','Revenue','wallet'],['housekeeping','Housekeeping','sparkle'],['maintenance','Maintenance & inventory','tool'],['requests','Guest requests','bell-desk'],['inspections','Inspections & damages','shield'],['pdf','PDF reports','download']];
 function renderReports(){
  const days=+$('reportPeriod').value;
  const since=dayOff(-(days-1));
@@ -2138,31 +2138,39 @@ function renderReports(){
      {label:'Repairs resolved',value:resolved.length,sub:'all time',icon:'tool'}
    ])+`<div class="report-grid">
      ${card('Occupancy trend',`Daily occupancy, last ${days} days`,rooms.length?barChart(occSeries.map(d=>[d[0],d[1],d[1]+'%']))+`<p class="chart-note">${icon('info','xs')}Earlier days are calculated from recorded stays using their booked dates. Today's bar is live room status.</p>`:empty('No rooms recorded yet.','Occupancy appears once rooms are added.'),'',{icon:'trend'})}
-     ${card('Room status distribution','Current state of every room',roomDist,'',{icon:'grid'})}
+     ${card('Room status distribution','Current state of every room',roomDist,`<button class="btn btn-secondary btn-sm" type="button" data-export-pdf="occupancy">${icon('download','sm')}Occupancy PDF</button>`,{icon:'grid'})}
    </div>`,
    revenue:`<div class="report-grid">
-     ${card('Revenue summary',`Payments received over the last ${days} days`,metrics([['Gross collected',money(revenue)],['Refunds',money(refunds)],['Net revenue',money(revenue+refunds)],['Average per transaction',money(inRange.length?revenue/inRange.length:0)]])+`<h3 class="sub-head">By payment method</h3>${distBars(Object.entries(byMethod).map(([k,v])=>[k,Math.abs(v),'',money(v)]))}`,'',{icon:'wallet'})}
+     ${card('Revenue summary',`Payments received over the last ${days} days`,metrics([['Gross collected',money(revenue)],['Refunds',money(refunds)],['Net revenue',money(revenue+refunds)],['Average per transaction',money(inRange.length?revenue/inRange.length:0)]])+`<h3 class="sub-head">By payment method</h3>${distBars(Object.entries(byMethod).map(([k,v])=>[k,Math.abs(v),'',money(v)]))}`,`<button class="btn btn-secondary btn-sm" type="button" data-export-pdf="payments">${icon('download','sm')}Payments PDF</button>`,{icon:'wallet'})}
      ${card('Revenue by type','Where the money came from',distBars(Object.entries(byType).map(([k,v])=>[k,Math.abs(v),'',money(v)])),'',{icon:'chart'})}
      ${card(`Daily revenue · last ${Math.min(days,14)} days`,'Net of refunds, from the transaction ledger',barChart(revenueSeries(Math.min(days,14)).map(d=>[d.label,d.value,money(d.value)])),'',{icon:'trend',cls:'span-2'})}
    </div>`,
    housekeeping:`<div class="report-grid">
-     ${card('Housekeeping performance','Task completion and inspection pass rate by staff',`<div class="table-wrap"><table class="data responsive"><thead><tr><th>Housekeeper</th><th class="num">Assigned</th><th class="num">Completed</th><th class="num">Returned for recleaning</th><th>First-pass rate</th></tr></thead><tbody>${hkPerf.map(h=>`<tr><td class="primary-cell" data-label="Housekeeper"><span class="cell-main">${h.name}</span></td><td class="num" data-label="Assigned">${h.assigned}</td><td class="num" data-label="Completed">${h.done}</td><td class="num" data-label="Recleaned">${h.rework}</td><td data-label="First-pass">${h.done?chip(h.pass+'%',h.pass>=90?'success':h.pass>=70?'warning':'danger'):'<span class="text-3">—</span>'}</td></tr>`).join('')}</tbody></table></div>`,'',{icon:'users',flush:true,cls:'span-2'})}
+     ${card('Housekeeping performance','Task completion and inspection pass rate by staff',`<div class="table-wrap"><table class="data responsive"><thead><tr><th>Housekeeper</th><th class="num">Assigned</th><th class="num">Completed</th><th class="num">Returned for recleaning</th><th>First-pass rate</th></tr></thead><tbody>${hkPerf.map(h=>`<tr><td class="primary-cell" data-label="Housekeeper"><span class="cell-main">${h.name}</span></td><td class="num" data-label="Assigned">${h.assigned}</td><td class="num" data-label="Completed">${h.done}</td><td class="num" data-label="Recleaned">${h.rework}</td><td data-label="First-pass">${h.done?chip(h.pass+'%',h.pass>=90?'success':h.pass>=70?'warning':'danger'):'<span class="text-3">—</span>'}</td></tr>`).join('')}</tbody></table></div>`,`<span class="btn-row"><button class="btn btn-secondary btn-sm" type="button" data-export-pdf="housekeeping">${icon('download','sm')}Performance PDF</button><button class="btn btn-secondary btn-sm" type="button" data-export-pdf="turnover">${icon('download','sm')}Turnover PDF</button></span>`,{icon:'users',flush:true,cls:'span-2'})}
      ${card('Throughput','Current shift',progressRow('Rooms completed',completed.length,tasks.length)+progressRow('Awaiting inspection',readyForInspection().length,tasks.length)+progressRow('Passed first inspection',completed.filter(t=>!t.inspection?.reworked).length,completed.length||1),'',{icon:'trend'})}
      ${card('Workload','Active tasks per housekeeper',workloadBars(),'',{icon:'users'})}
    </div>`,
    maintenance:`<div class="report-grid">
-     ${card('Maintenance statistics','Work order volume and outcomes',metrics([['Total work orders',tickets.length],['Resolved',resolved.length],['Still open',openTickets().length],['High priority open',openTickets().filter(t=>t.priority==='High').length]])+`<h3 class="sub-head">By category</h3>${distBars(Object.entries(byCat))}`,'',{icon:'tool'})}
+     ${card('Maintenance statistics','Work order volume and outcomes',metrics([['Total work orders',tickets.length],['Resolved',resolved.length],['Still open',openTickets().length],['High priority open',openTickets().filter(t=>t.priority==='High').length]])+`<h3 class="sub-head">By category</h3>${distBars(Object.entries(byCat))}`,`<button class="btn btn-secondary btn-sm" type="button" data-export-pdf="maintenance">${icon('download','sm')}Maintenance PDF</button>`,{icon:'tool'})}
      ${card('Inventory usage','Consumption and items needing reorder',Object.keys(usage).length?`${distBars(Object.entries(usage))}<h3 class="sub-head">Below reorder level</h3>${lowStock().length?`<div class="card flush">${listOf(lowStock().map(i=>listItem({title:esc(i.item),sub:i.category,meta:`<span class="warn-text">${i.stock}</span><small>reorder at ${i.reorder}</small>`})))}</div>`:empty('All items are above reorder level.','',{compact:true,ok:true})}`:empty('No usage recorded yet.'),'',{icon:'package'})}
    </div>`,
    requests:`<div class="report-grid">
      ${card('Guest request summary','Volume and fulfilment rate',metrics([['Total requests',guestRequests.length],['Delivered',reqDone],['Fulfilment rate',`${guestRequests.length?Math.round(reqDone/guestRequests.length*100):0}%`]]),'',{icon:'bell-desk'})}
      ${card('Most requested items','Quantity requested',Object.keys(reqItems).length?distBars(Object.entries(reqItems).sort((a,b)=>b[1]-a[1])):empty('No requests logged.'),'',{icon:'chart'})}
    </div>`,
-   inspections:incidentReports()
+   inspections:incidentReports(),
+   pdf:pdfReportsSection(days)
  };
  $('reportTabs').innerHTML=REPORT_TABS.map(([k,l,ic])=>`<button class="tab${k===reportTab?' active':''}" role="tab" aria-selected="${k===reportTab}" data-report-tab="${k}" type="button">${icon(ic,'sm')}${l}</button>`).join('');
  $('reportsContent').innerHTML=REPORT_TABS.map(([k])=>`<div data-report-section="${k}" role="tabpanel"${k===reportTab?'':' hidden'}>${sections[k]}</div>`).join('');
  bindAll($('reports'));
+}
+// Reports page tab listing the printable PDF reports.
+function pdfReportsSection(days){
+ return `<div class="report-grid">${card('Printable PDF reports',`A4 business reports in the SIROMS report style, built from the latest data when you export. Dated records are limited to the period selected above (last ${days} days); snapshot reports show the moment of export.`,
+   `<div class="list pdf-list">${PDF_CATALOG.map(c=>listItem({lead:icon('file','sm'),title:c.name,sub:`${c.desc} <span class="pdf-meta">${c.layout} · ${c.note}</span>`,meta:chip(c.support[0],c.support[1],{sm:true}),actions:`<button class="btn btn-secondary btn-sm" type="button" data-export-pdf="${c.key}" aria-label="Export ${c.name} as PDF">${icon('download','sm')}Export PDF</button>`})).join('')}</div>
+   <p class="chart-note pdf-foot">${icon('info','xs')}Reports use only what SIROMS records. Values it does not record are labelled “Not available”, “Not measurable” or “—” on the PDF instead of being estimated.</p>`,
+   '',{icon:'download',flush:true,cls:'span-2'})}</div>`;
 }
 function incidentReports(){
  const damaged=incidents.filter(i=>i.category==='Damaged Item');
@@ -2189,14 +2197,115 @@ function incidentReports(){
 
 /* ============================================================
    NOTIFICATIONS
+   The server stores a title, text and roles for each notification (no
+   record link), so the destination is worked out from the notification's
+   title plus the room number or booking reference in its text, and checked
+   against current data before it is opened. Read state is per user on the
+   server (POST /api/notifications/:id/read and /read-all).
    ============================================================ */
+const myNotifications=()=>currentUser?notifications.filter(n=>n.roles.includes(currentUser.role)):[];
+function setNotificationPanel(open,o={}){
+ const p=$('notificationPanel'),b=$('notificationButton');
+ p.classList.toggle('show',open);
+ b.setAttribute('aria-expanded',String(open));
+ if(open){
+   renderNotifications();
+   setTimeout(()=>{(p.querySelector('.notification-item.unread')||p.querySelector('.notification-item')||$('markAllRead')).focus({preventScroll:true});},20);
+ }else if(o.returnFocus)b.focus({preventScroll:true});
+}
+const closeNotifications=o=>setNotificationPanel(false,o);
 function renderNotifications(){
- const list=notifications.filter(n=>n.roles.includes(currentUser.role));
- $('notificationList').innerHTML=list.length?list.map(n=>`<button type="button" class="notification-item ${n.unread?'unread':''}" data-notif="${n.id}"><span class="n-dot" aria-hidden="true"></span><span><strong>${esc(n.title)}</strong><p>${esc(n.text)}</p><small>${fmtTime(n.when)}${n.unread?' · New':''}</small></span></button>`).join(''):`<div class="card-body">${empty('You’re all caught up.','',{compact:true,ok:true})}</div>`;
+ if(!currentUser)return;
+ const list=myNotifications();
  const unread=list.filter(n=>n.unread).length;
+ const focusedId=document.activeElement&&document.activeElement.dataset?document.activeElement.dataset.notif:null;
+ $('notificationList').innerHTML=list.length?`<ul class="np-list" role="list">${list.map(n=>{const hint=notificationHint(n);return `<li><button type="button" class="notification-item ${n.unread?'unread':''}" data-notif="${esc(n.id)}" aria-label="${esc(`${n.unread?'Unread: ':''}${n.title}. ${n.text}. ${hint}`)}"><span class="n-dot" aria-hidden="true"></span><span class="n-body"><strong>${esc(n.title)}</strong><p>${esc(n.text)}</p><small>${fmtTime(n.when)}${n.unread?' · New':''}<span class="n-open">${esc(hint)}${icon('arrow-right','xs')}</span></small></span></button></li>`;}).join('')}</ul>`:`<div class="card-body">${empty('You’re all caught up.','',{compact:true,ok:true})}</div>`;
  $('notificationDot').style.display=unread?'block':'none';
  $('notificationButton').setAttribute('aria-label',unread?`Notifications, ${unread} unread`:'Notifications');
- $('notificationList').querySelectorAll('[data-notif]').forEach(b=>b.onclick=e=>{e.stopPropagation();const n=notifications.find(x=>x.id===b.dataset.notif);if(n&&n.unread)API.post(`/api/notifications/${encodeURIComponent(n.id)}/read`).then(()=>{n.unread=false;renderNotifications();}).catch(handleApiError);});
+ $('markAllRead').disabled=!unread;
+ $('notificationList').querySelectorAll('[data-notif]').forEach(b=>{b.onclick=e=>{e.stopPropagation();openNotification(b.dataset.notif);};});
+ if(focusedId){const f=[...$('notificationList').querySelectorAll('[data-notif]')].find(x=>x.dataset.notif===focusedId);if(f)f.focus({preventScroll:true});}
+}
+const notificationHint=n=>{const t=notificationTarget(n);return t?t.label:'Mark as read';};
+// The page a notification belongs to, used when its record can no longer be opened.
+const NOTIF_PAGE={'New online bookings':'reservations','Payment outstanding':'checkin','Room issue awaiting assessment':'maintenance','Room ready for inspection':'housekeeping','Low stock alert':'inventory','Restock requested':'inventory','Work order in progress':'maintenance','New work order':'maintenance','Repair completed':'maintenance','New task assigned':'housekeeping','Room returned':'housekeeping','Room needs turnover':'housekeeping','Room ready for cleaning':'housekeeping','Room available':'rooms','Room inspection needed':'inspection','Inspection completed':'checkin','New guest request':'requests'};
+// Resolve a notification into an action the current user may take now, or null
+// when the record has been handled, removed, or is not accessible to this role.
+function notificationTarget(n){
+ if(!currentUser)return null;
+ const role=currentUser.role;
+ const roomNo=(String(n.text).match(/\bRoom (\d{3})\b/)||[])[1];
+ const room=roomNo?rooms.find(x=>x.n===roomNo):null;
+ const later=fn=>()=>setTimeout(fn,60);
+ const roomDrawer=()=>room&&can('rooms')?{label:`Open Room ${room.n}`,run:()=>{go('rooms');later(()=>openRoomDrawer(room.n))();}}:null;
+ const openTask=()=>room&&tasks.find(t=>t.room===room.n&&t.status!=='Completed'&&t.kind!=='inspection');
+ const openTicket=(stage)=>room&&tickets.find(t=>t.room===room.n&&t.stage!=='resolved'&&(!stage||t.stage===stage));
+ switch(n.title){
+   case 'New online bookings':
+     return role==='frontdesk'&&onlineBookings.length?{label:'Review bookings',run:()=>{go('reservations');later(openReservationModal)();}}:null;
+   case 'Payment outstanding':{
+     const ref=(String(n.text).match(/\(([A-Z]+-[\w-]+)\)/)||[])[1];
+     const r=ref&&reservations.find(x=>x.ref===ref);
+     return r&&resBal(r)>0&&['Confirmed','Pending payment','Needs review'].includes(r.status)&&can('checkin')?{label:'Collect payment',run:()=>openReservationContext(r.ref)}:null;
+   }
+   case 'Room issue awaiting assessment':{
+     const t=openTicket('assessment');
+     return t&&can('maintenance')?{label:'Assess work order',run:()=>openTicketContext(t.id)}:null;
+   }
+   case 'New work order':case 'Work order in progress':{
+     const t=openTicket();
+     return t&&can('maintenance')?{label:'Open work order',run:()=>openTicketContext(t.id)}:null;
+   }
+   case 'Repair completed':{
+     const t=room&&[...tickets].filter(x=>x.room===room.n&&x.stage==='resolved').sort((a,b)=>String(b.resolvedAt).localeCompare(String(a.resolvedAt)))[0];
+     if(t&&can('maintenance'))return {label:'View work order',run:()=>openTicketContext(t.id)};
+     return roomDrawer();
+   }
+   case 'Room ready for inspection':{
+     const t=room&&tasks.find(x=>x.room===room.n&&x.status==='Ready for Inspection'&&x.kind!=='inspection');
+     return t&&role==='supervisor'?{label:'Inspect room',run:()=>{go('housekeeping');later(()=>openInspect(t.id))();}}:null;
+   }
+   case 'Room needs turnover':case 'Room ready for cleaning':{
+     const t=openTask();
+     if(!t)return null;
+     if(role==='supervisor'&&t.staff==='Unassigned')return {label:'Assign housekeeper',run:()=>{go('housekeeping');later(()=>openAssignModal(t.id))();}};
+     return can('housekeeping')?{label:'Open housekeeping',run:()=>go('housekeeping')}:null;
+   }
+   case 'New task assigned':case 'Room returned':{
+     const t=openTask();
+     return t&&can('housekeeping')&&(role!=='housekeeper'||t.staff===currentUser.name)?{label:'Open my tasks',run:()=>go('housekeeping')}:null;
+   }
+   case 'Room available':
+     return room&&room.status==='available'?roomDrawer():null;
+   case 'Room inspection needed':
+     return room&&room.stay&&room.stay.inspStatus==='pending'&&can('inspection')?{label:'Open inspection',run:()=>openInspectionFor(room.n)}:null;
+   case 'Inspection completed':
+     return room&&room.stay&&room.stay.inspStatus==='done'&&can('checkin')?{label:'Open check-out',run:()=>openCheckoutFor(room.n,`${room.stay.guest}: review the inspection and finalise checkout.`)}:null;
+   case 'New guest request':
+     return room&&guestRequests.some(q=>q.room===room.n&&q.status!=='Delivered')&&can('requests')?{label:'Open guest requests',run:()=>go('requests')}:null;
+   case 'Low stock alert':case 'Restock requested':
+     return can('inventory')?{label:'Open inventory',run:()=>go('inventory')}:null;
+ }
+ return null;
+}
+// Click / Enter / Space: mark read on the server, close the panel and open the record.
+async function openNotification(id){
+ const n=notifications.find(x=>x.id===id);
+ if(!n){renderNotifications();return;}
+ const target=notificationTarget(n);
+ closeNotifications();
+ if(n.unread){
+   n.unread=false;renderNotifications();            // update the dot immediately
+   API.post(`/api/notifications/${encodeURIComponent(n.id)}/read`).catch(e=>{n.unread=true;renderNotifications();handleApiError(e);});
+ }
+ if(target){
+   try{target.run();}catch(err){console.error('[SIROMS] notification link failed',err);showToast('Marked as read. The related record could not be opened.','info');}
+   return;
+ }
+ // Missing or stale destination: show the most relevant page the user can open.
+ const page=NOTIF_PAGE[n.title];
+ if(page&&can(page)&&page!==currentPage){go(page);showToast(`Marked as read. That item has already been handled, so here is ${PAGE_META[page][0]} instead.`,'info');}
+ else showToast('Marked as read. That item has already been handled.','info');
 }
 
 /* ============================================================
@@ -2208,6 +2317,628 @@ function downloadCSV(name,rows){
  a.href=URL.createObjectURL(new Blob([csv],{type:'text/csv'}));
  a.download=name;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),500);
  showToast(`${name} downloaded.`);
+}
+
+/* ============================================================
+   PDF REPORTS — engine
+   A small, dependency-free PDF writer (A4, Helvetica) and a report
+   layout engine. Everything runs in the browser: no network, no build.
+   Text uses the PDF standard fonts with WinAnsi encoding, so the peso
+   sign (not in that encoding) is written as "PHP" in reports.
+   ============================================================ */
+const PDF_W={R:[278,278,355,556,556,889,667,191,333,333,389,584,278,333,278,278,556,556,556,556,556,556,556,556,556,556,278,278,584,584,584,556,1015,667,667,722,722,667,611,778,722,278,500,667,556,833,722,778,667,778,722,667,611,722,667,944,667,667,611,278,278,278,469,556,333,556,556,500,556,556,278,556,556,222,222,500,222,833,556,556,556,556,333,500,278,556,500,722,500,500,500,334,260,334,584,350,556,350,222,556,333,1000,556,556,333,1000,667,333,1000,350,611,350,350,222,222,333,333,350,556,1000,333,1000,500,333,944,350,500,667,278,333,556,556,556,556,260,556,333,737,370,556,584,333,737,333,400,584,333,333,333,556,537,278,333,333,365,556,834,834,834,611,667,667,667,667,667,667,1000,722,667,667,667,667,278,278,278,278,722,722,778,778,778,778,778,584,778,722,722,722,722,667,667,611,556,556,556,556,556,556,889,500,556,556,556,556,278,278,278,278,556,556,556,556,556,556,556,584,611,556,556,556,556,500,556,500],B:[278,333,474,556,556,889,722,238,333,333,389,584,278,333,278,278,556,556,556,556,556,556,556,556,556,556,333,333,584,584,584,611,975,722,722,722,722,667,611,778,722,278,556,722,611,833,722,778,667,778,722,667,611,722,667,944,667,667,611,333,278,333,584,556,333,556,611,556,611,556,333,611,611,278,278,556,278,889,611,611,611,611,389,556,333,611,556,778,556,556,500,389,280,389,584,350,556,350,278,556,500,1000,556,556,333,1000,667,333,1000,350,611,350,350,278,278,500,500,350,556,1000,333,1000,556,333,944,350,500,667,278,333,556,556,556,556,280,556,333,737,370,556,584,333,737,333,400,584,333,333,333,611,556,278,333,333,365,556,834,834,834,611,722,722,722,722,722,722,1000,722,667,667,667,667,278,278,278,278,722,722,778,778,778,778,778,584,778,722,722,722,722,667,667,611,556,556,556,556,556,556,889,556,556,556,556,556,278,278,278,278,611,611,611,611,611,611,611,584,611,611,611,611,611,556,611,556]};
+const PDF_SPECIAL={'€':0x80,'‚':0x82,'ƒ':0x83,'„':0x84,'…':0x85,'†':0x86,'‡':0x87,'ˆ':0x88,'‰':0x89,'Š':0x8A,'‹':0x8B,'Œ':0x8C,'Ž':0x8E,'‘':0x91,'’':0x92,'“':0x93,'”':0x94,'•':0x95,'–':0x96,'—':0x97,'˜':0x98,'™':0x99,'š':0x9A,'›':0x9B,'œ':0x9C,'ž':0x9E,'Ÿ':0x9F};
+// Unicode string -> one-byte-per-char WinAnsi string. Unsupported characters are replaced, never dropped silently.
+function pdfText(s){
+ let out='';
+ for(const ch of String(s??'').replace(/₱\s?/g,'PHP ').replace(/[    ]/g,' ').replace(/→/g,'->').replace(/≥/g,'>=').replace(/≤/g,'<=')){
+   const c=ch.codePointAt(0);
+   if(c>=32&&c<127)out+=ch;
+   else if(PDF_SPECIAL[ch])out+=String.fromCharCode(PDF_SPECIAL[ch]);
+   else if(c>=0xA0&&c<=0xFF)out+=ch;
+   else if(c===10||c===9)out+=' ';
+   else out+='?';
+ }
+ return out;
+}
+const pdfWidth=(enc,size,bold)=>{const w=PDF_W[bold?'B':'R'];let t=0;for(let i=0;i<enc.length;i++){const c=enc.charCodeAt(i);t+=(c>=32&&c<=255?w[c-32]:556);}return t*size/1000;};
+const pdfColor=hex=>{const h=hex.replace('#','');return [0,2,4].map(i=>(parseInt(h.slice(i,i+2),16)/255).toFixed(3)).join(' ');};
+const pdfNum=n=>(Math.round(n*100)/100).toString();
+
+class PdfDoc{
+ constructor(orientation){
+   this.W=orientation==='landscape'?841.89:595.28;
+   this.H=orientation==='landscape'?595.28:841.89;
+   this.pages=[];this.addPage();
+ }
+ addPage(){this.ops=[];this.pages.push(this.ops);return this.pages.length;}
+ setPage(i){this.ops=this.pages[i];}
+ rect(x,y,w,h,fill,stroke,lw=0.5){
+   const Y=this.H-y-h;
+   if(fill)this.ops.push(`${pdfColor(fill)} rg`);
+   if(stroke)this.ops.push(`${pdfColor(stroke)} RG ${lw} w`);
+   this.ops.push(`${pdfNum(x)} ${pdfNum(Y)} ${pdfNum(w)} ${pdfNum(h)} re ${fill&&stroke?'B':fill?'f':'S'}`);
+ }
+ line(x1,y1,x2,y2,color='#D9D6CE',lw=0.6){this.ops.push(`${pdfColor(color)} RG ${lw} w ${pdfNum(x1)} ${pdfNum(this.H-y1)} m ${pdfNum(x2)} ${pdfNum(this.H-y2)} l S`);}
+ // y is the text baseline, measured from the top of the page.
+ text(x,y,str,o={}){
+   const size=o.size||9,bold=!!o.bold;
+   let enc=pdfText(str);
+   if(o.maxW&&pdfWidth(enc,size,bold)>o.maxW){
+     const ell=String.fromCharCode(0x85);
+     while(enc.length&&pdfWidth(enc+ell,size,bold)>o.maxW)enc=enc.slice(0,-1);
+     enc=enc.replace(/\s+$/,'')+ell;
+   }
+   const w=pdfWidth(enc,size,bold);
+   const X=o.align==='right'?x-w:o.align==='center'?x-w/2:x;
+   const s=enc.replace(/\\/g,'\\\\').replace(/\(/g,'\\(').replace(/\)/g,'\\)');
+   this.ops.push(`BT ${pdfColor(o.color||'#2B2B27')} rg /${bold?'F2':'F1'} ${size} Tf ${o.spacing?`${o.spacing} Tc `:''}${pdfNum(X)} ${pdfNum(this.H-y)} Td (${s}) Tj ${o.spacing?'0 Tc ':''}ET`);
+   return w;
+ }
+ width(str,size=9,bold=false){return pdfWidth(pdfText(str),size,bold);}
+ // Largest font size (down to min) at which str fits in maxW.
+ fit(str,size,min,bold,maxW){while(size>min&&this.width(str,size,bold)>maxW)size-=0.5;return size;}
+ wrap(str,size,bold,maxW){
+   const words=String(str??'').split(/\s+/).filter(Boolean),lines=[];let cur='';
+   words.forEach(w=>{const t=cur?cur+' '+w:w;if(cur&&this.width(t,size,bold)>maxW){lines.push(cur);cur=w;}else cur=t;});
+   if(cur)lines.push(cur);return lines;
+ }
+ output(meta={}){
+   const objs=[];const add=s=>{objs.push(s);return objs.length;};
+   const catalog=add(''),pagesId=add('');
+   const f1=add('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>');
+   const f2=add('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>');
+   const kids=[];
+   this.pages.forEach(ops=>{
+     const body=ops.join('\n');
+     const cs=add(`<< /Length ${body.length} >>\nstream\n${body}\nendstream`);
+     kids.push(add(`<< /Type /Page /Parent ${pagesId} 0 R /MediaBox [0 0 ${pdfNum(this.W)} ${pdfNum(this.H)}] /Resources << /Font << /F1 ${f1} 0 R /F2 ${f2} 0 R >> >> /Contents ${cs} 0 R >>`));
+   });
+   objs[catalog-1]=`<< /Type /Catalog /Pages ${pagesId} 0 R >>`;
+   objs[pagesId-1]=`<< /Type /Pages /Kids [${kids.map(k=>k+' 0 R').join(' ')}] /Count ${kids.length} >>`;
+   const d=new Date(),p=n=>String(n).padStart(2,'0');
+   const str=s=>'('+pdfText(s).replace(/\\/g,'\\\\').replace(/\(/g,'\\(').replace(/\)/g,'\\)')+')';
+   const info=add(`<< /Title ${str(meta.title||'SIROMS report')} /Author ${str(meta.author||'SIROMS')} /Subject ${str(meta.subject||'')} /Creator (SIROMS prototype) /Producer (SIROMS browser PDF export) /CreationDate (D:${d.getFullYear()}${p(d.getMonth()+1)}${p(d.getDate())}${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}) >>`);
+   let out='%PDF-1.4\n%\xE2\xE3\xCF\xD3\n';const offs=[];
+   objs.forEach((o,i)=>{offs.push(out.length);out+=`${i+1} 0 obj\n${o}\nendobj\n`;});
+   const xref=out.length;
+   out+=`xref\n0 ${objs.length+1}\n0000000000 65535 f \n`+offs.map(o=>String(o).padStart(10,'0')+' 00000 n \n').join('');
+   out+=`trailer\n<< /Size ${objs.length+1} /Root ${catalog} 0 R /Info ${info} 0 R >>\nstartxref\n${xref}\n%%EOF`;
+   const bytes=new Uint8Array(out.length);for(let i=0;i<out.length;i++)bytes[i]=out.charCodeAt(i)&255;
+   return bytes;
+ }
+}
+
+/* ---------- Report layout ---------- */
+// Palette taken from the SIROMS brand tokens (styles.css) so printed reports match the app.
+const RPT={ink:'#2B2B27',muted:'#6B6A63',faint:'#8C8A82',rule:'#D9D6CE',tile:'#F2F1EC',head:'#2C302A',zebra:'#F6F5F1',track:'#E9E7E1',
+ available:'#72846F',occupied:'#6F7E89',cleaning:'#B18A52',maintenance:'#A86F65',accent:'#4B514A',warnBg:'#F7F0E3',warnRule:'#E2CFAE'};
+const RPT_SERIES=[RPT.available,RPT.occupied,RPT.cleaning,RPT.maintenance,RPT.accent,'#8C8A82'];
+
+class ReportPDF{
+ constructor(spec){
+   this.spec=spec;
+   this.doc=new PdfDoc(spec.orientation);
+   this.M=spec.orientation==='landscape'?40:50;
+   this.L=this.M;this.R=this.doc.W-this.M;this.CW=this.R-this.L;
+   this.bottom=this.doc.H-46;   // footer starts below this line
+   this.firstHeader();
+ }
+ brand(){
+   const d=this.doc,y=this.M+4;
+   d.text(this.L,y,'SIESTA SPACES',{size:11,bold:true,spacing:0.6});
+   d.text(this.R,y,'SIROMS  /  OPERATIONS REPORTS',{size:7.5,bold:true,color:RPT.muted,align:'right',spacing:0.4});
+   d.line(this.L,y+9,this.R,y+9,RPT.rule,0.8);
+   return y+9;
+ }
+ firstHeader(){
+   const s=this.spec,d=this.doc;let y=this.brand()+34;
+   d.text(this.L,y,s.title,{size:s.orientation==='landscape'?22:25,bold:true});y+=17;
+   d.text(this.L,y,s.subtitle,{size:10.5,color:RPT.muted});y+=22;
+   (s.meta||[]).forEach(([k,v])=>{const kw=d.text(this.L,y,k+': ',{size:9,bold:true,color:RPT.ink});d.text(this.L+kw,y,v,{size:9,color:RPT.ink,maxW:this.CW-kw});y+=13.5;});
+   this.y=y+8;
+ }
+ newPage(contLabel){
+   this.doc.addPage();
+   let y=this.brand()+20;
+   this.doc.text(this.L,y,`${this.spec.title} (continued)`,{size:10,bold:true,color:RPT.muted});
+   this.y=y+(contLabel?14:16);
+   if(contLabel){this.doc.text(this.L,this.y,contLabel,{size:9,bold:true});this.y+=10;}
+ }
+ ensure(h,contLabel){if(this.y+h>this.bottom){this.newPage(contLabel);return true;}return false;}
+ section(title,sub,minBody=60){
+   this.ensure(34+minBody);
+   this.y+=14;
+   this.doc.text(this.L,this.y,title,{size:13,bold:true});this.y+=13;
+   if(sub){this.doc.text(this.L,this.y,sub,{size:8.5,color:RPT.muted,maxW:this.CW});this.y+=6;}
+   this.y+=8;
+ }
+ // tiles: [{label,value,sub,na}] — na=true renders "Not tracked" styling
+ tiles(list,perRow){
+   const n=perRow||Math.min(list.length,4),gap=10,w=(this.CW-gap*(n-1))/n,h=62;
+   for(let i=0;i<list.length;i+=n){
+     this.ensure(h+gap);
+     list.slice(i,i+n).forEach((t,j)=>{
+       const x=this.L+j*(w+gap),y=this.y,d=this.doc;
+       d.rect(x,y,w,h,RPT.tile);
+       const lab=String(t.label).toUpperCase(),iw=w-20;
+       d.text(x+10,y+15,lab,{size:d.fit(lab,6.8,5.6,true,iw-2),bold:true,color:RPT.muted,maxW:iw,spacing:0.3});
+       if(t.na)d.text(x+10,y+38,t.value||'Not tracked',{size:d.fit(t.value||'Not tracked',11,8,true,iw),bold:true,color:RPT.faint,maxW:iw});
+       else d.text(x+10,y+40,String(t.value),{size:d.fit(String(t.value),20,10,true,iw),bold:true,maxW:iw});
+       d.text(x+10,y+54,t.sub||'',{size:d.fit(t.sub||'',7,6,false,iw),color:RPT.muted,maxW:iw});
+     });
+     this.y+=h+gap;
+   }
+   this.y+=2;
+ }
+ // rows: [{label,value,display,color}] — horizontal share bars like the sample report
+ bars(rows,o={}){
+   const d=this.doc,x0=o.x??this.L,cw=o.w??this.CW,labelW=o.labelW??Math.min(150,cw*0.3),valW=o.valW??Math.min(120,cw*0.28);
+   const max=o.max??Math.max(1,...rows.map(r=>Math.abs(r.value)));
+   const trackX=x0+labelW,trackW=cw-labelW-valW-10;
+   if(!rows.length){this.ensure(20);d.text(x0,this.y+10,o.empty||'No records in this period.',{size:9,color:RPT.muted});this.y+=22;return;}
+   rows.forEach((r,i)=>{
+     if(!o.noBreak)this.ensure(24);
+     const y=o.noBreak?o.y+i*24:this.y;
+     d.text(x0,y+11,r.label,{size:9,maxW:labelW-8});
+     d.rect(trackX,y+4,trackW,9,RPT.track);
+     const w=Math.max(r.value?2:0,Math.abs(r.value)/max*trackW);
+     if(w)d.rect(trackX,y+4,w,9,r.color||RPT_SERIES[i%RPT_SERIES.length]);
+     d.text(x0+cw,y+11,r.display??String(r.value),{size:8.5,bold:true,align:'right',maxW:valW});
+     if(!o.noBreak)this.y+=24;
+   });
+   if(!o.noBreak)this.y+=4;
+ }
+ // Two bar charts side by side (landscape reports).
+ barPair(left,right){
+   const gap=36,w=(this.CW-gap)/2,h=Math.max(left.rows.length||1,right.rows.length||1)*24+30;
+   this.ensure(h+30);
+   const d=this.doc,y0=this.y;
+   [[left,this.L],[right,this.L+w+gap]].forEach(([c,x])=>{
+     d.text(x,y0+10,c.title,{size:10.5,bold:true});
+     if(c.sub)d.text(x,y0+22,c.sub,{size:7.8,color:RPT.muted,maxW:w});
+     if(!c.rows.length)d.text(x,y0+42,c.empty||'No records in this period.',{size:9,color:RPT.muted});
+     else this.bars(c.rows,{x,w,y:y0+30,noBreak:true,labelW:Math.min(130,w*0.36),valW:Math.min(110,w*0.3),max:c.max});
+   });
+   this.y=y0+h+6;
+ }
+ // cols: [{label,w (fraction),align}] ; rows: arrays of cell strings ; o.total: array ; o.sampleFlags: booleans per row
+ table(cols,rows,o={}){
+   const d=this.doc,fs=o.size||(this.spec.orientation==='landscape'?7.6:8.6),rh=o.rowH||(this.spec.orientation==='landscape'?16:20);let hh=o.headH||(this.spec.orientation==='landscape'?20:24);
+   const tw=cols.reduce((a,c)=>a+c.w,0),xs=[];let x=this.L;
+   cols.forEach(c=>{xs.push(x);x+=c.w/tw*this.CW;});
+   const cellX=(i)=>cols[i].align==='right'?xs[i]+cols[i].w/tw*this.CW-6:xs[i]+6;
+   // Long column labels wrap onto a second line instead of being cut off.
+   const hfs=fs-1.2,labels=cols.map((c,i)=>d.wrap(String(c.label).toUpperCase(),hfs,true,c.w/tw*this.CW-12).slice(0,2));
+   const two=labels.some(l=>l.length>1);if(two)hh+=hfs+2;
+   const head=()=>{
+     d.rect(this.L,this.y,this.CW,hh,RPT.head);
+     labels.forEach((ls,i)=>{const top=this.y+hh/2+2.6-(ls.length-1)*(hfs+2)/2;ls.forEach((l,k)=>d.text(cellX(i),top+k*(hfs+2),l,{size:hfs,bold:true,color:'#FFFFFF',align:cols[i].align==='right'?'right':'left',maxW:cols[i].w/tw*this.CW-10}));});
+     this.y+=hh;
+   };
+   this.ensure(hh+rh*Math.min(3,Math.max(1,rows.length)));
+   head();
+   if(!rows.length){d.text(this.L+6,this.y+rh/2+3,o.empty||'No records in this period.',{size:fs,color:RPT.muted});this.y+=rh;d.line(this.L,this.y,this.R,this.y,RPT.rule);this.y+=8;return;}
+   rows.forEach((r,ri)=>{
+     if(this.y+rh>this.bottom-(o.total&&ri===rows.length-1?rh:0)){this.newPage(o.contLabel);head();}
+     if(ri%2===1)d.rect(this.L,this.y,this.CW,rh,RPT.zebra);
+     r.forEach((v,i)=>{
+       let s=String(v??'');if(i===0&&o.sampleFlags&&o.sampleFlags[ri])s+=' †';
+       d.text(cellX(i),this.y+rh/2+3,s,{size:fs,align:cols[i].align==='right'?'right':'left',maxW:cols[i].w/tw*this.CW-12,color:/^(Not recorded|n\/r|—)$/.test(s)?RPT.faint:RPT.ink});
+     });
+     this.y+=rh;
+   });
+   if(o.total){
+     d.line(this.L,this.y,this.R,this.y,RPT.ink,0.8);
+     o.total.forEach((v,i)=>{
+       // a label may run on into the empty cells to its right
+       let span=cols[i].w;if(cols[i].align!=='right')for(let k=i+1;k<cols.length&&(o.total[k]===''||o.total[k]==null);k++)span+=cols[k].w;
+       d.text(cellX(i),this.y+rh/2+3.5,v??'',{size:fs,bold:true,align:cols[i].align==='right'?'right':'left',maxW:span/tw*this.CW-12});
+     });
+     this.y+=rh;
+   }else d.line(this.L,this.y,this.R,this.y,RPT.rule);
+   this.y+=8;
+ }
+ para(text,o={}){
+   const size=o.size||8.5,lh=size*1.45,lines=this.doc.wrap(text,size,!!o.bold,this.CW);
+   if(lines.length<=8)this.ensure(lines.length*lh+2);   // keep short paragraphs together
+   lines.forEach(l=>{this.ensure(lh);this.y+=lh;this.doc.text(this.L,this.y,l,{size,bold:o.bold,color:o.color||RPT.ink});});
+   this.y+=o.after??4;
+ }
+ // Highlighted box listing metrics/fields the prototype cannot calculate.
+ gaps(title,items){
+   if(!items||!items.length)return;
+   const d=this.doc,size=8.2,lh=11.5,pad=10,bw=this.CW-2*pad-12;
+   const wrapped=items.map(t=>d.wrap(t,size,false,bw));
+   const h=pad*2+14+wrapped.reduce((a,l)=>a+l.length*lh+3,0);
+   this.ensure(Math.min(h,this.bottom-this.M-60)+12);
+   this.y+=6;
+   d.rect(this.L,this.y,this.CW,h,RPT.warnBg,RPT.warnRule,0.8);
+   let y=this.y+pad+9;
+   d.text(this.L+pad,y,title,{size:9,bold:true});y+=6;
+   wrapped.forEach(ls=>{ls.forEach((l,i)=>{y+=lh;if(i===0)d.text(this.L+pad,y,'•',{size});d.text(this.L+pad+12,y,l,{size});});y+=3;});
+   this.y+=h+8;
+ }
+ finish(footerLabel){
+   const n=this.doc.pages.length,d=this.doc;
+   for(let i=0;i<n;i++){
+     d.setPage(i);
+     const y=d.H-34;
+     d.line(this.L,y,this.R,y,RPT.rule,0.8);
+     d.text(this.L,y+14,footerLabel,{size:7,bold:true,color:RPT.muted,spacing:0.3,maxW:this.CW-90});
+     d.text(this.R,y+14,`Page ${i+1} of ${n}`,{size:7.5,color:RPT.muted,align:'right'});
+   }
+   return d.output({title:this.spec.title,author:this.spec.author,subject:this.spec.subtitle});
+ }
+}
+
+/* ============================================================
+   PDF REPORTS — content
+   Every figure is calculated from the role-scoped /api/state snapshot the
+   page already holds (refreshed just before export). Nothing is estimated
+   or simulated: where SIROMS does not record a value, the report says so.
+   ============================================================ */
+// PHP currency for print (the PDF standard fonts have no peso glyph).
+const php=n=>`${n<0?'-':''}PHP ${Math.abs(n).toLocaleString('en-PH',{minimumFractionDigits:2,maximumFractionDigits:2})}`;
+const pct=(a,b)=>b?`${(a/b*100).toFixed(1)}%`:'0.0%';
+const fmtFull=d=>new Date(d).toLocaleString('en-PH',{month:'short',day:'numeric',year:'numeric',hour:'numeric',minute:'2-digit'});
+const fmtDateLong=d=>new Date(d).toLocaleDateString('en-PH',{month:'long',day:'numeric',year:'numeric'});
+const fmtShortDT=s=>s?new Date(s).toLocaleString('en-PH',{month:'short',day:'numeric',hour:'numeric',minute:'2-digit'}):'—';
+const fmtDur=ms=>{if(ms==null||!isFinite(ms)||ms<0)return '—';const m=Math.round(ms/60000);if(m<60)return `${m} min`;const h=Math.floor(m/60),r=m%60;if(h<24)return `${h} h${r?` ${r} min`:''}`;const d=Math.floor(h/24);return `${d} d${h%24?` ${h%24} h`:''}`;};
+// A duration is measured only when both timestamps exist and the end is later than
+// the start. Identical timestamps (e.g. records created by the seed script, which
+// stamps every step with the same time) are reported as not measurable, never 0 min.
+const durOf=(r,a,b)=>r[a]&&r[b]&&new Date(r[b])>new Date(r[a])?new Date(r[b])-new Date(r[a]):null;
+const durCell=(r,a,b)=>!r[a]||!r[b]?'—':durOf(r,a,b)==null?'Not measurable':fmtDur(durOf(r,a,b));
+const avg=list=>list.length?list.reduce((x,y)=>x+y,0)/list.length:null;
+
+function reportPeriod(){
+ const days=+($('reportPeriod').value||7);
+ const since=dayOff(-(days-1)),now=new Date();
+ const label=`Last ${days} days (${since.toLocaleDateString('en-PH',{month:'short',day:'numeric',year:'numeric'})} – ${now.toLocaleDateString('en-PH',{month:'short',day:'numeric',year:'numeric'})})`;
+ return {days,since,now,label,inRange:iso=>!!iso&&new Date(iso)>=since&&new Date(iso)<=now};
+}
+const SOURCE_NOTE='Source: the SIROMS database, as provided to the signed-in Operations Manager when this report was generated. If the database was loaded with the demonstration seed data (npm run seed), those sample records are included. "Not measurable" marks durations whose start and end times are identical; "—" marks a step that has not happened or was not recorded.';
+function reportMeta(period,usedBy,scope){
+ return [
+   ['Reporting period',period],
+   ['Prepared by','SIROMS - Operations Dashboard & Analytics'],
+   ['Generated',`${fmtFull(new Date())} by ${currentUser.name} (${currentUser.label||'Staff'})`],
+   ['Used by',usedBy],
+   ...(scope?[['Scope',scope]]:[])
+ ];
+}
+const staffRole=n=>{const a=attendance.find(x=>x.name===n);return a?a.role:housekeepers.includes(n)?'Housekeeper':technicians.includes(n)?'Maintenance Staff':'Staff';};
+const isCollected=t=>t.amount>0&&t.method!=='Charge to room';
+
+/* ---------- 1. Room occupancy (portrait) ---------- */
+function rptOccupancy(){
+ const total=rooms.length,c=s=>roomCount(s),now=new Date();
+ const occ=c('occupied');
+ const dist=[['Available','available'],['Occupied','occupied'],['Cleaning','cleaning'],['Maintenance','maintenance']].map(([l,k])=>({label:l,value:c(k),color:RPT[k],display:`${plural(c(k),'room')}  /  ${pct(c(k),total)}`}));
+ return {
+   key:'occupancy',file:'Room_Occupancy_Report',orientation:'portrait',title:'Room Occupancy Report',subtitle:'Room status snapshot',
+   meta:reportMeta(`Snapshot as of ${fmtFull(now)}`,'Operations Manager and Front Desk Receptionist','All rooms in the property; the selected report period does not apply because occupancy history is not stored'),
+   footer:'SIROMS  |  ROOM OCCUPANCY REPORT',
+   build(r){
+     r.tiles([
+       {label:'Total rooms',value:total,sub:'Room inventory'},
+       {label:'Occupied',value:occ,sub:'Currently occupied'},
+       {label:'Available',value:c('available'),sub:'Ready for guests'},
+       {label:'Being cleaned',value:c('cleaning'),sub:'Cleaning or awaiting approval'},
+       {label:'Under maintenance',value:c('maintenance'),sub:'Offline for repairs'},
+       {label:'Occupancy rate',value:pct(occ,total),sub:`${occ} of ${total} rooms`}
+     ],3);
+     r.section('Room status distribution','Share of total room inventory');
+     r.bars(dist,{max:total});
+     r.section('Room occupancy breakdown','Room count and share by status');
+     r.table([{label:'Room status',w:3},{label:'Room count',w:1.4,align:'right'},{label:'Share',w:1.4,align:'right'}],
+       dist.map(d=>[d.label,d.value,pct(d.value,total)]),{total:['Total',total,'100.0%']});
+     r.para(`Occupancy rate = occupied rooms / total rooms x 100`,{bold:true,after:0});
+     r.para(`${occ} / ${total} x 100 = ${pct(occ,total)} (rounded to one decimal place).`,{after:6});
+     const types=Object.keys(ROOM_TYPES);
+     r.section('Occupancy by room type','Rooms occupied out of each room type');
+     r.table([{label:'Room type',w:2.2},{label:'Rooms',w:1,align:'right'},{label:'Occupied',w:1,align:'right'},{label:'Available',w:1,align:'right'},{label:'Cleaning',w:1,align:'right'},{label:'Maint.',w:1,align:'right'},{label:'Occupancy',w:1.2,align:'right'}],
+       types.map(t=>{const rs=rooms.filter(x=>x.type===t),k=s=>rs.filter(x=>x.status===s).length;return [`${t} (${ROOM_TYPES[t].beds})`,rs.length,k('occupied'),k('available'),k('cleaning'),k('maintenance'),pct(k('occupied'),rs.length)];}));
+     r.section('Room-by-room status','Current status of every room',80);
+     r.table([{label:'Room',w:0.8},{label:'Floor',w:0.7},{label:'Type',w:1.1},{label:'Status',w:1.2},{label:'Guest',w:1.5},{label:'Check-out',w:1},{label:'Open work',w:2.4}],
+       rooms.map(x=>{const t=openTaskFor(x.n),k=openTicketFor(x.n);return [x.n,x.floor,x.type,ROOM_LABEL[x.status],x.stay?x.stay.guest:'—',x.stay?fmtDay(x.stay.checkOut):'—',[t?`Cleaning: ${t.status==='Ready for Inspection'?'awaiting inspection':t.status.toLowerCase()}`:'',k?`Repair: ${k.status.toLowerCase()}`:''].filter(Boolean).join('; ')||'—'];}),
+       {contLabel:'Room-by-room status (continued)'});
+     r.para(SOURCE_NOTE,{size:7.5,color:RPT.muted});
+   }
+ };
+}
+
+/* ---------- 2. Room turnover (landscape) ---------- */
+function rptTurnover(){
+ const P=reportPeriod();
+ const list=tasks.filter(t=>t.kind!=='inspection'&&P.inRange(t.assignedAt));
+ const done=list.filter(t=>t.status==='Completed');
+ const turn=done.map(t=>durOf(t,'assignedAt','completedAt')).filter(v=>v!=null);
+ const clean=list.map(t=>durOf(t,'startedAt','submittedAt')).filter(v=>v!=null);
+ const wait=done.map(t=>durOf(t,'submittedAt','completedAt')).filter(v=>v!=null);
+ const reworked=list.filter(t=>t.reworked||t.inspection?.reworked).length;
+ const by=s=>list.filter(t=>t.status===s).length;
+ return {
+   key:'turnover',file:'Room_Turnover_Report',orientation:'landscape',title:'Room Turnover Report',subtitle:'How quickly rooms return to service after they enter the cleaning queue',
+   meta:reportMeta(P.label,'Operations Manager and Housekeeping Supervisor','Housekeeping cleaning tasks queued in the period (checkout inspections excluded)'),
+   footer:'SIROMS  |  ROOM TURNOVER REPORT',
+   build(r){
+     r.tiles([
+       {label:'Cleaning tasks',value:list.length,sub:'Queued in the period'},
+       {label:'Returned to service',value:done.length,sub:'Approved by supervisor'},
+       {label:'Rooms in cleaning now',value:roomCount('cleaning'),sub:'Current room status'},
+       {label:'Avg turnaround',value:turn.length?fmtDur(avg(turn)):'Not enough data',na:!turn.length,sub:turn.length?`Queued to approved · ${plural(turn.length,'measured task')}`:'No completed task with measurable times'},
+       {label:'Returned for recleaning',value:reworked,sub:'Failed supervisor inspection'}
+     ],5);
+     r.barPair(
+       {title:'Tasks by status',sub:'Cleaning tasks queued in the period',max:Math.max(1,list.length),rows:['Assigned','In Progress','Ready for Inspection','Completed'].map((s,i)=>({label:s==='Ready for Inspection'?'Ready for inspection':s==='In Progress'?'In progress':s,value:by(s),display:`${by(s)}  /  ${pct(by(s),list.length)}`,color:[RPT.occupied,RPT.cleaning,RPT.accent,RPT.available][i]}))},
+       {title:'Recorded durations',sub:'Tasks with measurable times only. Turnaround = queued to supervisor approval',max:Math.max(1,...[avg(clean),avg(wait),avg(turn)].filter(v=>v!=null)),rows:[['Cleaning time',clean],['Inspection wait',wait],['Turnaround',turn]].map(([l,v],i)=>({label:l,value:v.length?avg(v):0,display:v.length?`${fmtDur(avg(v))}  ·  n=${v.length}`:'Not enough data',color:RPT_SERIES[i]})),empty:''}
+     );
+     r.section('Turnover detail','One line per cleaning task; times are shown only where SIROMS recorded them',80);
+     r.table([{label:'Room',w:0.5},{label:'Task type',w:1.1},{label:'Housekeeper',w:0.95},{label:'Queued',w:1.05},{label:'Started',w:1.05},{label:'Submitted',w:1.05},{label:'Approved',w:1.05},{label:'Cleaning time',w:1.1,align:'right'},{label:'Turnaround',w:1.1,align:'right'},{label:'Recleaned',w:0.8},{label:'Status',w:1.35}],
+       list.map(t=>[t.room,t.type,t.staff,fmtShortDT(t.assignedAt),fmtShortDT(t.startedAt),fmtShortDT(t.submittedAt),fmtShortDT(t.completedAt),durCell(t,'startedAt','submittedAt'),durCell(t,'assignedAt','completedAt'),t.reworked||t.inspection?.reworked?'Yes':'No',t.status]),
+       {contLabel:'Turnover detail (continued)'});
+     r.gaps('Not available in current data',[
+       'Guest departure time is not stored on its own. For checkout cleaning, "Queued" is the moment the front desk completed checkout, which is the closest recorded event.',
+       'The time a supervisor assigned or reassigned a housekeeper is not recorded (assignment changes the task in place), so time-to-assign cannot be measured.',
+       'When a room is returned for recleaning, its first submission time is overwritten, so the length of the rework cycle cannot be measured.',
+       'Tasks created by the demonstration seed script carry one timestamp for every step, so their durations show as "Not measurable".'
+     ]);
+     r.para(SOURCE_NOTE,{size:7.5,color:RPT.muted});
+   }
+ };
+}
+
+/* ---------- 3. Housekeeping performance (landscape) ---------- */
+function rptHousekeeping(){
+ const P=reportPeriod();
+ const list=tasks.filter(t=>t.kind!=='inspection'&&P.inRange(t.assignedAt));
+ const rowsFor=name=>{
+   const mine=list.filter(t=>t.staff===name),done=mine.filter(t=>t.status==='Completed');
+   const rework=mine.filter(t=>t.reworked||t.inspection?.reworked).length;
+   const reworkDone=done.filter(t=>t.inspection?.reworked).length;
+   const times=mine.map(t=>durOf(t,'startedAt','submittedAt')).filter(v=>v!=null);
+   return {name,assigned:mine.length,done:done.length,prog:mine.filter(t=>t.status==='In Progress').length,ready:mine.filter(t=>t.status==='Ready for Inspection').length,waiting:mine.filter(t=>t.status==='Assigned').length,rework,pass:done.length?`${Math.round((done.length-reworkDone)/done.length*100)}%`:'—',avgClean:times.length?fmtDur(avg(times)):'Not measurable'};
+ };
+ const hk=housekeepers.map(rowsFor);
+ const unassigned=list.filter(t=>t.staff==='Unassigned').length;
+ const done=list.filter(t=>t.status==='Completed'),reworkDone=done.filter(t=>t.inspection?.reworked).length;
+ const insp=tasks.filter(t=>t.kind!=='inspection'&&t.inspection&&P.inRange(t.completedAt||t.assignedAt));
+ return {
+   key:'housekeeping',file:'Housekeeping_Performance_Report',orientation:'landscape',title:'Housekeeping Performance Report',subtitle:'Task completion and supervisor inspection results by housekeeper',
+   meta:reportMeta(P.label,'Operations Manager and Housekeeping Supervisor','Cleaning tasks queued in the period (checkout inspections excluded)'),
+   footer:'SIROMS  |  HOUSEKEEPING PERFORMANCE REPORT',
+   build(r){
+     r.tiles([
+       {label:'Tasks in period',value:list.length,sub:`${unassigned} still unassigned`},
+       {label:'Completed',value:done.length,sub:'Approved by supervisor'},
+       {label:'Awaiting inspection',value:list.filter(t=>t.status==='Ready for Inspection').length,sub:'Submitted by housekeepers'},
+       {label:'First-pass rate',value:done.length?`${Math.round((done.length-reworkDone)/done.length*100)}%`:'—',sub:'Completed without recleaning'},
+       {label:'Returned for recleaning',value:list.filter(t=>t.reworked||t.inspection?.reworked).length,sub:'Failed supervisor inspection'}
+     ],5);
+     r.barPair(
+       {title:'Completed tasks by housekeeper',sub:'Approved cleaning tasks in the period',max:Math.max(1,...hk.map(h=>h.done)),rows:hk.map((h,i)=>({label:h.name,value:h.done,display:`${h.done} of ${h.assigned}`,color:RPT_SERIES[i%4]}))},
+       {title:'Workload by housekeeper',sub:'Tasks not yet completed',max:Math.max(1,...hk.map(h=>h.assigned-h.done)),rows:hk.map((h,i)=>({label:h.name,value:h.assigned-h.done,display:plural(h.assigned-h.done,'open task'),color:RPT_SERIES[i%4]}))}
+     );
+     r.section('Performance by housekeeper','First-pass rate = completed tasks approved without recleaning / completed tasks',70);
+     r.table([{label:'Housekeeper',w:1.6},{label:'Assigned',w:0.8,align:'right'},{label:'Not started',w:0.9,align:'right'},{label:'In progress',w:0.9,align:'right'},{label:'Awaiting insp.',w:1,align:'right'},{label:'Completed',w:0.9,align:'right'},{label:'Recleaned',w:0.9,align:'right'},{label:'First-pass rate',w:1,align:'right'},{label:'Avg cleaning time',w:1.2,align:'right'}],
+       hk.map(h=>[h.name,h.assigned,h.waiting,h.prog,h.ready,h.done,h.rework,h.pass,h.avgClean]),
+       {total:['All housekeepers',hk.reduce((a,h)=>a+h.assigned,0),hk.reduce((a,h)=>a+h.waiting,0),hk.reduce((a,h)=>a+h.prog,0),hk.reduce((a,h)=>a+h.ready,0),hk.reduce((a,h)=>a+h.done,0),hk.reduce((a,h)=>a+h.rework,0),done.length?`${Math.round((done.length-reworkDone)/done.length*100)}%`:'—','']});
+     r.section('Task detail','Every cleaning task in the period with its inspection outcome',70);
+     r.table([{label:'Room',w:0.6},{label:'Task type',w:1.4},{label:'Housekeeper',w:1.3},{label:'Priority',w:0.8},{label:'Status',w:1.3},{label:'Inspection result',w:1.6},{label:'Inspected by',w:1.2},{label:'Supervisor note',w:2.2}],
+       list.map(t=>[t.room,t.type,t.staff,t.priority,t.status,t.inspection?.result||(t.status==='Ready for Inspection'?'Awaiting inspection':'—'),t.inspection?.by||'—',t.inspection?.note||'—']),
+       {contLabel:'Task detail (continued)'});
+     r.para(`Supervisor cleaning inspections recorded in the period: ${insp.length}.`,{after:2});
+     r.gaps('Not available in current data',[
+       'Average cleaning time uses only tasks whose start and submit times differ; seeded sample tasks share one timestamp and are left out.',
+       'Checklist results per item are not stored. Only the overall outcome (approved or returned) and the supervisor note are kept.',
+       'Hours worked are not available to the browser (the server keeps time-in and time-out, but the app receives only each person’s latest shift), so tasks per hour cannot be calculated.'
+     ]);
+     r.para(SOURCE_NOTE,{size:7.5,color:RPT.muted});
+   }
+ };
+}
+
+/* ---------- 4. Maintenance operations (landscape) ---------- */
+function rptMaintenance(){
+ const P=reportPeriod();
+ const list=tickets.filter(t=>P.inRange(t.reportedAt)||t.stage!=='resolved');
+ const resolved=list.filter(t=>t.stage==='resolved'),open=list.filter(t=>t.stage!=='resolved');
+ const resTimes=resolved.map(t=>durOf(t,'reportedAt','resolvedAt')).filter(v=>v!=null);
+ const count=(arr,f)=>{const o={};arr.forEach(t=>{const k=f(t);o[k]=(o[k]||0)+1;});return Object.entries(o).sort((a,b)=>b[1]-a[1]);};
+ const woId=t=>t.ticketNo||'—';
+ return {
+   key:'maintenance',file:'Maintenance_Operations_Report',orientation:'landscape',title:'Maintenance Operations Report',subtitle:'Work order volume, status and resolution',
+   meta:reportMeta(P.label,'Operations Manager, Housekeeping Supervisor and Maintenance Staff','Work orders reported in the period, plus any still open from earlier'),
+   footer:'SIROMS  |  MAINTENANCE OPERATIONS REPORT',
+   build(r){
+     r.tiles([
+       {label:'Work orders',value:list.length,sub:'In scope'},
+       {label:'Awaiting assessment',value:list.filter(t=>t.stage==='assessment').length,sub:'Not yet assessed by supervisor'},
+       {label:'In progress',value:list.filter(t=>t.stage==='assigned').length,sub:'Assigned to a technician'},
+       {label:'Resolved',value:resolved.length,sub:'Closed by maintenance'},
+       {label:'High priority open',value:open.filter(t=>t.priority==='High').length,sub:'Needs attention'},
+       {label:'Rooms offline',value:roomCount('maintenance'),sub:'Current room status'}
+     ],6);
+     r.barPair(
+       {title:'Work orders by category',sub:'All work orders in scope',max:Math.max(1,list.length),rows:count(list,t=>t.category).map(([k,v],i)=>({label:k,value:v,display:`${v}  /  ${pct(v,list.length)}`,color:RPT_SERIES[i%5]}))},
+       {title:'Work orders by status',sub:'Current status',max:Math.max(1,list.length),rows:count(list,t=>t.status).map(([k,v],i)=>({label:k,value:v,display:`${v}  /  ${pct(v,list.length)}`,color:RPT_SERIES[i%5]}))}
+     );
+     r.para(`Average time to resolve: ${resTimes.length?`${fmtDur(avg(resTimes))} (from ${plural(resTimes.length,'resolved work order')} with measurable times)`:'not enough recorded data (no resolved work order with measurable times).'}`,{after:10});
+     r.section('Work order detail','Priority and room impact are set by the supervisor at assessment',70);
+     const impact=t=>!t.impact?'Not set':/offline/i.test(t.impact)?'Offline':'Stays in use';
+     const when=(t,k)=>t[k]?fmtShortDT(t[k]):'—';
+     r.table([{label:'Work order',w:0.8},{label:'Room',w:0.55},{label:'Category',w:1.1},{label:'Issue',w:1.45},{label:'Priority',w:0.65},{label:'Room impact',w:0.85},{label:'Status',w:1.35},{label:'Technician',w:0.9},{label:'Reported by',w:0.9},{label:'Reported',w:1.25},{label:'Resolved',w:1.25},{label:'Time to resolve',w:0.95,align:'right'}],
+       list.map(t=>[woId(t),t.room,t.category,t.issue,t.priority||'Not set',impact(t),t.status,t.assignedTo||'—',t.reportedBy,when(t,'reportedAt'),when(t,'resolvedAt'),t.stage==='resolved'?durCell(t,'reportedAt','resolvedAt'):'—']),
+       {contLabel:'Work order detail (continued)'});
+     r.gaps('Not available in current data',[
+       'Repair costs, labour hours and parts costs are not recorded. Parts are stored as free text only.',
+       'SIROMS does not record a separate verification step after a repair, so first-time-fix rate cannot be calculated.'
+     ]);
+     r.para(SOURCE_NOTE,{size:7.5,color:RPT.muted});
+   }
+ };
+}
+
+/* ---------- 5. Staff productivity (landscape) ---------- */
+function rptStaff(){
+ const P=reportPeriod();
+ const names=[...new Set([...attendance.map(a=>a.name),...housekeepers,...technicians])];
+ const att=n=>attendance.find(a=>a.name===n);
+ const rows=names.map(n=>{
+   const cleaning=tasks.filter(t=>t.kind!=='inspection'&&t.staff===n&&t.status==='Completed'&&P.inRange(t.completedAt||t.assignedAt)).length;
+   const inspections=tasks.filter(t=>t.inspection?.by===n&&P.inRange(t.completedAt||t.assignedAt)).length;
+   const woResolved=tickets.filter(t=>t.stage==='resolved'&&t.assignedTo===n&&P.inRange(t.resolvedAt)).length;
+   const woUpdates=tickets.reduce((a,t)=>a+t.history.filter(h=>h.who===n&&P.inRange(h.when)).length,0);
+   const pays=transactions.filter(t=>t.staff===n&&P.inRange(t.when));
+   const collected=pays.filter(isCollected).reduce((a,t)=>a+t.amount,0);
+   const reqs=guestRequests.filter(g=>g.by===n&&P.inRange(g.createdAt)).length;
+   const found=lostItems.filter(l=>l.reporter===n&&P.inRange(l.when)).length;
+   const a=att(n);
+   return {n,role:staffRole(n),shift:a?(a.in==='—'?'No shift recorded':`${a.status} · in ${a.in}${a.out&&a.out!=='—'?` · out ${a.out}`:''}`):'No shift recorded',cleaning,inspections,woResolved,woUpdates,payCount:pays.length,collected,reqs,found,total:cleaning+inspections+woResolved+woUpdates+pays.length+reqs+found};
+ });
+ const sum=k=>rows.reduce((a,r)=>a+r[k],0);
+ return {
+   key:'staff',file:'Staff_Productivity_Report',orientation:'landscape',title:'Staff Productivity Report',subtitle:'Recorded work activity by staff member',
+   meta:reportMeta(P.label,'Operations Manager','All active staff accounts; activity is counted when SIROMS recorded the staff member as the person who did it'),
+   footer:'SIROMS  |  STAFF PRODUCTIVITY REPORT',
+   build(r){
+     r.tiles([
+       {label:'Staff on shift now',value:attendance.filter(a=>a.status==='On shift').length,sub:`of ${names.length} staff listed`},
+       {label:'Cleaning done',value:sum('cleaning'),sub:'Approved by supervisor'},
+       {label:'Inspections',value:sum('inspections'),sub:'Cleaning and checkout'},
+       {label:'Work orders resolved',value:sum('woResolved'),sub:`${sum('woUpdates')} work order log entries`},
+       {label:'Payments processed',value:sum('payCount'),sub:`${php(sum('collected'))} collected`},
+       {label:'Hours worked',value:'Not available',na:true,sub:'Attendance history not sent'}
+     ],6);
+     r.section('Recorded activities by staff member','Sum of the activity columns in the table below');
+     r.bars(rows.filter(x=>x.total).sort((a,b)=>b.total-a.total).map((x,i)=>({label:x.n,value:x.total,display:plural(x.total,'activity','activities'),color:RPT_SERIES[i%5]})),{empty:'No recorded activity in this period.'});
+     r.section('Activity by staff member','Counts in the period; “Latest shift” is each person’s most recent attendance record (time of day only)',70);
+     r.table([{label:'Staff',w:1.15},{label:'Role',w:1.25},{label:'Latest shift',w:1.95},{label:'Cleaning done',w:0.75,align:'right'},{label:'Inspections',w:0.75,align:'right'},{label:'WO resolved',w:0.75,align:'right'},{label:'WO log entries',w:0.72,align:'right'},{label:'Payments',w:0.68,align:'right'},{label:'Collected',w:1.15,align:'right'},{label:'Requests',w:0.65,align:'right'},{label:'Found items',w:0.72,align:'right'}],
+       rows.map(x=>[x.n,x.role,x.shift,x.cleaning,x.inspections,x.woResolved,x.woUpdates,x.payCount,php(x.collected),x.reqs,x.found]),
+       {total:['Total','','',sum('cleaning'),sum('inspections'),sum('woResolved'),sum('woUpdates'),sum('payCount'),php(sum('collected')),sum('reqs'),sum('found')]});
+     r.para('Collected excludes charges posted to a guest’s room (method "Charge to room"), which are paid later at checkout. Inspections combine supervisor cleaning inspections and checkout room inspections. Work order log entries are reports, assessments and status updates written to a work order’s history.',{size:7.8,color:RPT.muted});
+     r.gaps('Not available in current data',[
+       'Hours worked: the server stores every time-in and time-out, but the app receives only each person’s latest shift as clock times without dates, so hours and activities per hour cannot be calculated. An attendance-history feed for managers would make this possible.',
+       'Check-ins, check-outs and reservations handled are not attributed to a staff member except through the payments they recorded.',
+       'Records created by the demonstration seed script count towards activity totals, because they name the staff member who did the work.'
+     ]);
+     r.para(SOURCE_NOTE,{size:7.5,color:RPT.muted});
+   }
+ };
+}
+
+/* ---------- 6. Payment transactions (landscape) ---------- */
+function rptPayments(){
+ const P=reportPeriod();
+ const list=transactions.filter(t=>P.inRange(t.when)).sort((a,b)=>new Date(b.when)-new Date(a.when));
+ const collected=list.filter(isCollected).reduce((a,t)=>a+t.amount,0);
+ const refunds=list.filter(t=>t.amount<0).reduce((a,t)=>a+t.amount,0);
+ const charged=list.filter(t=>t.method==='Charge to room'&&t.amount>0).reduce((a,t)=>a+t.amount,0);
+ const group=(f)=>{const o={};list.filter(isCollected).forEach(t=>{o[f(t)]=(o[f(t)]||0)+t.amount;});return Object.entries(o).sort((a,b)=>b[1]-a[1]);};
+ const byMethod=group(t=>t.method),byType=group(t=>t.type);
+ return {
+   key:'payments',file:'Payment_Transaction_Report',orientation:'landscape',title:'Payment Transaction Report',subtitle:'Payments collected, refunds and net collections from the transaction ledger',
+   meta:reportMeta(P.label,'Operations Manager and Front Desk Receptionist','Every ledger transaction recorded in the period'),
+   footer:'SIROMS  |  PAYMENT TRANSACTION REPORT',
+   build(r){
+     r.tiles([
+       {label:'Transactions',value:list.length,sub:'Ledger entries in the period'},
+       {label:'Collected payments',value:php(collected),sub:`${list.filter(isCollected).length} payments received`},
+       {label:'Refunds',value:php(refunds),sub:`${list.filter(t=>t.amount<0).length} refunds paid out`},
+       {label:'Net collections',value:php(collected+refunds),sub:'Collected payments + refunds'},
+       {label:'Charged to room',value:php(charged),sub:'Billed, collected at checkout'}
+     ],5);
+     r.barPair(
+       {title:'Collected by payment method',sub:'Payments received (refunds excluded)',rows:byMethod.map(([k,v],i)=>({label:k,value:v,display:`${php(v)}  /  ${pct(v,collected)}`,color:RPT_SERIES[i%5]}))},
+       {title:'Collected by transaction type',sub:'Payments received (refunds excluded)',rows:byType.map(([k,v],i)=>({label:k,value:v,display:`${php(v)}  /  ${pct(v,collected)}`,color:RPT_SERIES[i%5]}))}
+     );
+     r.para(`Net collections = collected payments + refunds = ${php(collected)} + (${php(refunds)}) = ${php(collected+refunds)}.`,{bold:true,after:10});
+     r.section('Transaction detail','Newest first',70);
+     r.table([{label:'Date and time',w:1.25},{label:'Reference',w:1.1},{label:'Guest',w:1.3},{label:'Room',w:0.55},{label:'Type',w:1.4},{label:'Method',w:1},{label:'Processed by',w:1.1},{label:'Amount',w:1.15,align:'right'}],
+       list.map(t=>[fmtShortDT(t.when),t.ref,t.guest,t.room,t.type,t.method,t.staff,php(t.amount)]),
+       {contLabel:'Transaction detail (continued)',total:[charged?`Ledger total (includes ${php(charged)} charged to room)`:'Ledger total','','','','','','',php(list.reduce((a,t)=>a+t.amount,0))]});
+     r.para('"Charge to room" entries are amounts billed to a guest’s folio, not money received. They are collected later as a check-out payment, so they are excluded from collected payments to avoid counting the same money twice. "Deposit forfeited" entries record a deposit kept against damages and carry no amount of their own.',{size:7.8,color:RPT.muted});
+     r.para(SOURCE_NOTE,{size:7.5,color:RPT.muted});
+   }
+ };
+}
+
+/* ---------- Summary (portrait) — the same metrics as the former CSV export,
+   from the same server endpoint (GET /api/reports/summary) ---------- */
+function rptSummary(d){
+ const now=new Date(),P=reportPeriod();
+ const tiles=[
+   ['Occupancy rate',`${d.occupancyRate}%`,`${d.rooms.occupied} of ${d.rooms.total} rooms · now`],
+   ['Occupied rooms',d.rooms.occupied,'Current'],
+   ['Available rooms',d.rooms.available,'Current'],
+   ['Rooms cleaned (approved)',d.housekeeping.completed,'All recorded tasks'],
+   ['Open work orders',d.maintenance.open,'Current'],
+   ['Resolved work orders',d.maintenance.resolved,'All recorded work orders'],
+   ['Low stock items',d.inventory.lowStock,'Current'],
+   ['Guest requests',d.guestRequests.total,'All recorded requests']
+ ];
+ const money3=[['Gross revenue',php(d.revenue.gross),`Last ${d.periodDays} days`],['Refunds',php(d.revenue.refunds),`Last ${d.periodDays} days`],['Net revenue',php(d.revenue.net),`Last ${d.periodDays} days`]];
+ return {
+   key:'summary',file:'Report_Summary',orientation:'portrait',title:'Operations Summary',subtitle:'Key operating indicators',
+   meta:reportMeta(`Revenue: ${P.label}. Other figures: as of ${fmtFull(now)}`,'Operations Manager',null),
+   footer:'SIROMS  |  OPERATIONS SUMMARY',
+   build(r){
+     r.tiles(tiles.map(([l,v,s])=>({label:l,value:v,sub:s})),4);
+     r.section('Summary metrics','The same metrics as the former CSV summary export');
+     r.table([{label:'Metric',w:3},{label:'Value',w:1.6,align:'right'},{label:'Basis',w:2.2}],
+       [['Period',`Last ${d.periodDays} days`,'Selected on the Reports page'],...tiles.map(([l,v,s])=>[l,v,s]),...money3]);
+     r.para(`Occupancy rate is rounded to a whole percent, as on the dashboard. Gross revenue is the sum of every positive ledger entry in the period, including amounts charged to a guest’s room (the Payment Transaction Report lists those separately because they are collected later at checkout).`,{size:8,color:RPT.muted});
+     r.para(SOURCE_NOTE,{size:7.5,color:RPT.muted});
+   }
+ };
+}
+
+const PDF_REPORTS={occupancy:rptOccupancy,turnover:rptTurnover,housekeeping:rptHousekeeping,maintenance:rptMaintenance,staff:rptStaff,payments:rptPayments,summary:rptSummary};
+// Catalogue shown on the Reports page. support: how completely current data covers the report.
+const PDF_CATALOG=[
+ {key:'occupancy',name:'Room Occupancy Report',desc:'Room status snapshot, occupancy rate and room-by-room status.',layout:'A4 portrait',support:['Fully supported','success'],note:'Point-in-time snapshot. The period does not apply.'},
+ {key:'turnover',name:'Room Turnover Report',desc:'Cleaning tasks from queue to supervisor approval.',layout:'A4 landscape',support:['Partly supported','warning'],note:'No separate guest-departure or assignment time is stored.'},
+ {key:'housekeeping',name:'Housekeeping Performance Report',desc:'Completion, recleaning and first-pass rate by housekeeper.',layout:'A4 landscape',support:['Mostly supported','info'],note:'Checklist results per item are not stored.'},
+ {key:'maintenance',name:'Maintenance Operations Report',desc:'Work orders by status, category and priority.',layout:'A4 landscape',support:['Mostly supported','info'],note:'No repair costs or labour hours are recorded.'},
+ {key:'staff',name:'Staff Productivity Report',desc:'Recorded activity per staff member and latest shift.',layout:'A4 landscape',support:['Partly supported','warning'],note:'Hours worked are not available to the app.'},
+ {key:'payments',name:'Payment Transaction Report',desc:'Collected payments, refunds and net collections.',layout:'A4 landscape',support:['Fully supported','success'],note:'Uses the transaction ledger for the selected period.'}
+];
+function downloadPDF(spec){
+ const r=new ReportPDF(spec);
+ spec.build(r);
+ const bytes=r.finish(spec.footer);
+ const name=`SIROMS_${spec.file}_${isoDate(new Date())}.pdf`;
+ const a=document.createElement('a');
+ a.href=URL.createObjectURL(new Blob([bytes],{type:'application/pdf'}));
+ a.download=name;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),1000);
+ showToast(`${name} downloaded (${plural(r.doc.pages.length,'page')}).`);
+ return {name,pages:r.doc.pages.length};
+}
+// Export one report. The snapshot is refreshed first so the PDF shows what the
+// database holds now; the button is locked while the report is prepared.
+async function exportReportPDF(key,btn){
+ if(!can('reports'))return warn('Only the Operations Manager can export reports.');
+ if(!PDF_REPORTS[key])return warn('That report is not available.');
+ if(btn){if(btn.dataset.busy==='1')return;btn.dataset.busy='1';btn.classList.add('is-busy');btn.disabled=true;}
+ try{
+   let spec;
+   if(key==='summary'){
+     const d=await API.get(`/api/reports/summary?days=${encodeURIComponent($('reportPeriod').value)}`);
+     spec=rptSummary(d);
+   }else{
+     try{await refresh();}catch(e){if(e&&e.status===401)return;showToast('Could not refresh the latest data; the report uses what is on screen.','warn');}
+     spec=PDF_REPORTS[key]();
+   }
+   return downloadPDF(spec);
+ }catch(err){
+   if(err&&err.status){handleApiError(err);return;}
+   console.error('[SIROMS] PDF export failed',err);
+   warn('The PDF could not be created. Please try again.');
+ }finally{
+   if(btn){delete btn.dataset.busy;btn.classList.remove('is-busy');btn.disabled=false;}
+ }
 }
 
 /* ============================================================
@@ -2251,6 +2982,7 @@ const ACTIONS=[
  ['data-pick-checkin',el=>selectCheckinReservation(el.dataset.pickCheckin)],
  ['data-pick-checkout',el=>selectCheckoutRoom(el.dataset.pickCheckout)],
  ['data-seg',el=>{$(el.dataset.seg).value=el.dataset.value;({rooms:renderRooms,inspection:renderInspections,incidents:renderIncidents,maintenance:renderTickets,requests:renderRequests,lostfound:renderLostFound,inventory:renderInventory})[el.dataset.render]?.();}],
+ ['data-export-pdf',el=>exportReportPDF(el.dataset.exportPdf,el)],
  ['data-report-tab',el=>{reportTab=el.dataset.reportTab;document.querySelectorAll('[data-report-tab]').forEach(b=>{const on=b===el;b.classList.toggle('active',on);b.setAttribute('aria-selected',on);});document.querySelectorAll('[data-report-section]').forEach(s=>s.hidden=s.dataset.reportSection!==reportTab);}]
 ];
 function bindAll(scope=document){
@@ -2292,7 +3024,7 @@ function wire(){
  document.addEventListener('keydown',e=>{
    if(e.key==='Escape'){
      if(overlayStack.length){e.preventDefault();closeBackdrop(overlayStack[overlayStack.length-1]);return;}
-     if($('notificationPanel').classList.contains('show')){$('notificationPanel').classList.remove('show');$('notificationButton').setAttribute('aria-expanded','false');$('notificationButton').focus();return;}
+     if($('notificationPanel').classList.contains('show')){closeNotifications({returnFocus:true});return;}
      if(document.body.classList.contains('nav-open'))closeNav();
    }
    if(e.key==='Tab'&&overlayStack.length)trapFocus(e);
@@ -2454,23 +3186,34 @@ function wire(){
 
  // Reports
  $('reportPeriod').onchange=renderReports;
- $('exportReport').onclick=async()=>{
-   try{
-     const d=await API.get(`/api/reports/summary?days=${encodeURIComponent($('reportPeriod').value)}`);
-     downloadCSV('SIROMS_Report_Summary.csv',[
-       ['Metric','Value'],['Period',`Last ${d.periodDays} days`],
-       ['Occupancy rate',d.occupancyRate+'%'],['Occupied rooms',d.rooms.occupied],['Available rooms',d.rooms.available],
-       ['Rooms cleaned (approved)',d.housekeeping.completed],['Open work orders',d.maintenance.open],['Resolved work orders',d.maintenance.resolved],
-       ['Low stock items',d.inventory.lowStock],['Guest requests',d.guestRequests.total],
-       ['Gross revenue',d.revenue.gross],['Refunds',d.revenue.refunds],['Net revenue',d.revenue.net]
-     ]);
-   }catch(e){handleApiError(e);}
- };
+ // Summary export: a PDF with the same metrics the former CSV contained (see rptSummary).
+ $('exportReport').onclick=e=>exportReportPDF('summary',e.currentTarget);
+ // Notifications: the bell previously had no click handler, so the panel could not open.
+ $('notificationButton').onclick=e=>{e.stopPropagation();setNotificationPanel(!$('notificationPanel').classList.contains('show'));};
  document.addEventListener('click',e=>{
    const p=$('notificationPanel');
-   if(p.classList.contains('show')&&!p.contains(e.target)&&!$('notificationButton').contains(e.target)){p.classList.remove('show');$('notificationButton').setAttribute('aria-expanded','false');}
+   if(p.classList.contains('show')&&!p.contains(e.target)&&!$('notificationButton').contains(e.target))closeNotifications();
  });
- $('markAllRead').onclick=e=>{e.stopPropagation();API.post('/api/notifications/read-all').then(()=>{notifications.forEach(n=>n.unread=false);renderNotifications();}).catch(handleApiError);};
+ $('markAllRead').onclick=e=>{
+   e.stopPropagation();
+   const mine=myNotifications().filter(n=>n.unread);
+   if(!mine.length)return;
+   mine.forEach(n=>n.unread=false);renderNotifications();          // update the dot immediately
+   (document.querySelector('.notification-item')||$('notificationButton')).focus({preventScroll:true});
+   API.post('/api/notifications/read-all').then(()=>showToast(`${plural(mine.length,'notification')} marked as read.`,'info'))
+     .catch(err=>{mine.forEach(n=>n.unread=true);renderNotifications();handleApiError(err);});
+ };
+ // Arrow keys, Home and End move between notifications; Tab leaves the panel normally.
+ $('notificationPanel').onkeydown=e=>{
+   const items=[...$('notificationPanel').querySelectorAll('.notification-item')];
+   const i=items.indexOf(document.activeElement);
+   let next=null;
+   if(e.key==='ArrowDown')next=items[i<0?0:Math.min(items.length-1,i+1)];
+   else if(e.key==='ArrowUp')next=i<=0?$('markAllRead'):items[i-1];
+   else if(e.key==='Home')next=items[0];
+   else if(e.key==='End')next=items[items.length-1];
+   if(next&&!next.disabled){e.preventDefault();next.focus();}
+ };
 
  // Attendance (guarded against double clicks; confirmation replaces window.confirm)
  $('attendanceButton').onclick=async()=>{

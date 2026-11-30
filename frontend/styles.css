@@ -240,8 +240,14 @@ body.nav-collapsed .sidebar-toggle .icon{transform:rotate(180deg)}
 .notification-panel.show{display:block}
 .np-head{position:sticky;top:0;background:var(--surface);display:flex;align-items:center;justify-content:space-between;gap:8px;padding:14px 16px;border-bottom:1px solid var(--border-subtle)}
 .np-head h2{font-size:var(--fs-md)}
-.notification-item{display:flex;gap:10px;width:100%;padding:12px 16px;border:0;border-bottom:1px solid var(--border-subtle);background:transparent;text-align:left}
-.notification-item:last-child{border-bottom:0}
+.np-list{list-style:none;margin:0;padding:0}
+.np-list li:last-child .notification-item{border-bottom:0}
+.notification-item{display:flex;gap:10px;width:100%;padding:12px 16px;border:0;border-bottom:1px solid var(--border-subtle);background:transparent;text-align:left;cursor:pointer;color:inherit;font:inherit}
+.notification-item:focus-visible{outline:2px solid var(--focus,var(--accent));outline-offset:-2px;background:var(--surface-soft)}
+.notification-item .n-body{min-width:0;flex:1}
+.notification-item .n-open{display:inline-flex;align-items:center;gap:3px;margin-left:8px;color:var(--accent);font-weight:var(--fw-semibold)}
+.notification-item:hover .n-open,.notification-item:focus-visible .n-open{text-decoration:underline}
+#markAllRead:disabled{opacity:.45;cursor:default}
 .notification-item:hover{background:var(--surface-soft)}
 .notification-item .n-dot{width:8px;height:8px;margin-top:6px;border-radius:50%;flex:none;background:transparent}
 .notification-item.unread .n-dot{background:var(--accent)}
@@ -1021,3 +1027,16 @@ body.booting .auth,body.booting .app-shell{visibility:hidden}
 .btn-secondary.is-busy::after,.btn-ghost.is-busy::after{border-color:var(--text-2);border-right-color:transparent}
 @keyframes spin{to{transform:rotate(360deg)}}
 .login-error.info{color:var(--info-fg)}
+/* Notifications on small screens: anchor the panel to the viewport so it never runs off the left edge. */
+@media (max-width:640px){
+  .notification-panel{position:fixed;top:60px;left:12px;right:12px;width:auto;max-height:calc(100vh - 84px)}
+}
+/* PDF reports tab */
+.pdf-list .li-sub{white-space:normal}
+.pdf-meta{display:block;margin-top:2px;color:var(--text-3)}
+.pdf-foot{margin:0;padding:12px 16px;border-top:1px solid var(--border-subtle)}
+.btn-row{display:inline-flex;flex-wrap:wrap;gap:6px;justify-content:flex-end}
+@media (max-width:640px){
+  .pdf-list .list-item{flex-wrap:wrap}
+  .pdf-list .li-actions{width:100%;display:flex;justify-content:flex-end}
+}

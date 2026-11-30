@@ -79,10 +79,37 @@ PERMISSIONS
 REPORTS (Operations Manager)
   Occupancy trend, revenue summary (by method and by type), room status
   distribution, housekeeping performance, maintenance statistics, inventory
-  usage and guest request summary. CSV export available.
+  usage and guest request summary.
   Checkout inspection reports: Damage Incidents, Missing Items, Most
   Frequently Damaged Rooms, Most Frequently Damaged Items, and Security
   Deposit Transactions. Incident Reports has its own CSV export.
+
+  PDF exports (Reports > PDF reports tab, plus buttons on the related cards):
+    Room Occupancy Report ............ A4 portrait  (snapshot at export time)
+    Room Turnover Report ............. A4 landscape
+    Housekeeping Performance Report .. A4 landscape
+    Maintenance Operations Report .... A4 landscape
+    Staff Productivity Report ........ A4 landscape
+    Payment Transaction Report ....... A4 landscape
+  "Export summary PDF" (page header) replaces the old summary CSV and keeps
+  the same metrics (from GET /api/reports/summary).
+  Files download as SIROMS_<Report>_<date>.pdf. The PDFs are drawn in the
+  browser from the latest /api/state data (no library, no network, no new
+  server endpoint). They use the period selected on the Reports page where
+  records are dated, and label anything SIROMS does not record ("Not
+  available", "Not measurable", "—") instead of estimating it. Amounts are
+  written as "PHP 1,800.00" because the standard PDF fonts have no peso sign.
+  The transaction, incident and inventory CSV exports are unchanged.
+
+NOTIFICATIONS
+  The bell opens and closes the panel (click, Enter or Space; Esc closes it
+  and returns focus to the bell; arrow keys move between notifications).
+  Clicking a notification marks it as read, closes the panel and opens the
+  record it is about (work order, inspection, checkout, cleaning task, room,
+  reservation, guest requests or inventory). The record is found from the
+  notification's title and the room number or booking reference in its
+  text. If it has since been handled, the notification is still marked as
+  read and SIROMS opens the most relevant page instead.
 
 DASHBOARD WIDGETS (inspection)
   Front desk: Rooms Pending Inspection, Pending Damage Payments, Deposit
