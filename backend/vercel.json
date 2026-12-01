@@ -1,0 +1,4 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "buildCommand": "echo 'SIROMS deployment stopped: the Vercel Root Directory is set to backend. Set Root Directory to the repository root (leave it empty) in Project Settings > Build and Deployment, then redeploy. See DEPLOYMENT.md.' && exit 1"
+}

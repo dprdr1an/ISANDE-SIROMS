@@ -28,11 +28,11 @@ That way, only `api/index.js` becomes a function, and no file under `backend/src
 treated as an entry point. `api/index.js` connects to MongoDB once per cold start,
 builds the app with `createApp()`, and exports a `(req, res)` handler.
 
-## Project settings (Vercel dashboard → Project → Settings → General)
+## Project settings (Vercel dashboard → Project → Settings → Build and Deployment)
 
 | Setting | Value |
 |---|---|
-| **Root Directory** | *(leave empty — the repository root)*. Not `backend`: the frontend and `api/` live outside it. |
+| **Root Directory** | *(leave empty — the repository root)*. Not `backend`: the frontend and `api/` live outside it, and Vercel only reads the `vercel.json` in the Root Directory. |
 | Framework Preset | Other. `vercel.json` sets `"framework": null`, which overrides the dashboard. |
 | Build Command | *(empty)*. Set by `vercel.json`; there is nothing to build. |
 | Output Directory | `frontend` (set by `vercel.json`) |
@@ -78,6 +78,18 @@ Atlas → **Network Access**, add `0.0.0.0/0` (allow from anywhere). Rely on a s
 unique database password and a database user limited to `readWrite` on the SIROMS
 database. If your plan offers Vercel Secure Compute or static IPs, allow-list those
 instead.
+
+## If every URL returns 404 NOT_FOUND
+
+The Root Directory is still `backend`. Vercel then ignores the root `vercel.json`, finds no
+`api/` folder and no `index.html`, and publishes the files in `backend/` as static files
+instead. Confirm by opening `https://<your-project>.vercel.app/API.md`: if it loads, the
+Root Directory is wrong.
+
+To stop this from going unnoticed, `backend/vercel.json` makes any build with Root Directory
+`backend` fail with a message saying what to change. That file is ignored when the
+Root Directory is correct. After fixing the setting, start a new deployment from the
+latest commit (Deployments → Redeploy). Redeploying an old deployment reuses its old settings.
 
 ## Deploy and check
 
