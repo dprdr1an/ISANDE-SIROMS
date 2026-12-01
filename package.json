@@ -1,0 +1,14 @@
+{
+  "name": "siroms",
+  "version": "1.0.0",
+  "private": true,
+  "description": "SIROMS — repository root. The Express backend lives in backend/, the static frontend in frontend/, and the Vercel serverless entry point in api/.",
+  "engines": {
+    "node": "22.x"
+  },
+  "scripts": {
+    "postinstall": "npm ci --prefix backend --no-audit --no-fund",
+    "start": "npm --prefix backend start",
+    "test": "npm --prefix backend test"
+  }
+}

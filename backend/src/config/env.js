@@ -31,7 +31,10 @@ const env = {
   // 'auto' detects replica-set support; 'on' requires it; 'off' disables.
   MONGO_TRANSACTIONS: (process.env.MONGO_TRANSACTIONS || 'auto').toLowerCase(),
   CORS_ORIGINS: list(process.env.CORS_ORIGINS),
-  TRUST_PROXY: bool(process.env.TRUST_PROXY, false),
+  // Vercel terminates HTTPS at its proxy, so Express must trust it for Secure
+  // session cookies and per-client rate limiting. Defaults to on when Vercel
+  // sets VERCEL=1; still overridable with TRUST_PROXY.
+  TRUST_PROXY: bool(process.env.TRUST_PROXY, process.env.VERCEL === '1'),
   SERVE_FRONTEND: bool(process.env.SERVE_FRONTEND, true),
   // Lists development staff IDs on the login screen. Forced off in production.
   ENABLE_DEMO_DIRECTORY: !isProd && bool(process.env.ENABLE_DEMO_DIRECTORY, true),

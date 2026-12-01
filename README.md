@@ -174,6 +174,9 @@ is not part of the project. See the delivery notes for what was covered.
 
 ## 7. Production notes
 
+**Vercel:** see [DEPLOYMENT.md](DEPLOYMENT.md) for the Root Directory, build settings,
+environment variables and Atlas network access that the Vercel deployment needs.
+
 This project has **not** been security-audited or load-tested for production. Before
 deploying, at minimum:
 

@@ -1,0 +1,12 @@
+# Keep secrets, database dumps and development-only files out of Vercel uploads
+# (applies to `vercel` CLI deployments; Git deployments only see committed files).
+backend/.env
+.env
+.env.*
+siroms-backup/
+siroms-backup.zip
+*.zip
+backend/node_modules
+node_modules
+backend/test
+.DS_Store

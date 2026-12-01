@@ -20,3 +20,14 @@ Thumbs.db
 *.int
 *.lk
 *.zip
+
+# Database backups
+siroms-backup/
+siroms-backup.zip
+
+# Environment variables and secrets
+.env
+.env.*
+backend/.env
+backend/.env.*
+!*.env.example
