@@ -135,6 +135,35 @@ async function checkIn(user, ref, b) {
   });
 }
 
+/* ---------------- Cancellation (before arrival) ---------------- */
+/**
+ * Cancel a booking that has not checked in. The front desk records a reason
+ * and, if money was collected, how much of it is refunded (0 to the amount
+ * paid). A refund is written to the ledger as a negative 'Refund' entry.
+ */
+async function cancel(user, ref, b) {
+  return runWorkflow(async s => {
+    const r = await getByRef(ref, s);
+    if (r.status === 'Cancelled') throw conflict(`${r.ref} is already cancelled.`, 'ALREADY_DONE');
+    if (!PRE_ARRIVAL.includes(r.status)) throw conflict('Only bookings that have not checked in can be cancelled.');
+    const paid = r.amountPaid || 0;
+    const refund = b.refund || 0;
+    if (refund > paid) throw unprocessable(`The refund (${fmt(refund)}) cannot be more than the ${fmt(paid)} paid.`);
+    if (refund > 0) {
+      if (!b.method) throw badRequest('Choose how the refund is paid.');
+      await ledger.record({ key: `cancel-refund:${r._id}`, reservation: r._id, bookingRef: r.ref, guestName: r.guest.name, roomNumber: r.roomNumber, type: 'Refund', method: b.method, amount: -refund, user }, s);
+    }
+    const money = refund > 0 ? `refunded ${fmt(refund)}${refund < paid ? `, kept ${fmt(paid - refund)}` : ''}` : paid > 0 ? `kept ${fmt(paid)} (no refund)` : 'nothing paid';
+    const note = `${b.reason} · ${money}`;
+    const out = await transition(Reservation, { _id: r._id, status: { $in: PRE_ARRIVAL } }, {
+      $set: { status: 'Cancelled', amountPaid: paid - refund },
+      $push: { statusHistory: hist(user, 'Cancelled', note) }
+    }, s, 'This booking was just checked in or cancelled by someone else. Refresh and try again.');
+    await notify(['manager'], 'Booking cancelled', `${r.guest.name} (${r.ref}) was cancelled by ${user.name}. ${note}.`, s);
+    return out;
+  });
+}
+
 /* ---------------- Walk-in registration ---------------- */
 async function walkIn(user, b) {
   if (b.clientRequestId) {
@@ -250,4 +279,4 @@ async function completeCheckout(user, ref, b) {
   });
 }
 
-module.exports = { list, getByRef, createManual, updateDetails, importOnline, checkIn, walkIn, transfer, startCheckout, completeCheckout };
+module.exports = { list, getByRef, createManual, updateDetails, importOnline, checkIn, cancel, walkIn, transfer, startCheckout, completeCheckout };

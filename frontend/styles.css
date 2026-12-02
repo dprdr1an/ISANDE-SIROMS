@@ -676,6 +676,8 @@ button.list-item:hover,.list-item.clickable:hover{background:var(--surface-soft)
 .desk-foot{display:flex;align-items:center;justify-content:space-between;gap:var(--sp-3);flex-wrap:wrap;padding:var(--sp-4) var(--sp-5);border-top:1px solid var(--border-subtle);background:var(--surface-soft);border-radius:0 0 var(--r-lg) var(--r-lg)}
 .desk-foot .foot-note{font-size:var(--fs-sm);color:var(--text-2);display:flex;align-items:center;gap:8px}
 .desk-foot .btn{min-width:220px}
+.desk-actions{display:flex;gap:var(--sp-3);flex-wrap:wrap;justify-content:flex-end}
+.desk-foot .desk-actions .btn-secondary{min-width:0}
 
 /* Stepper */
 .stepper{display:flex;align-items:center;gap:0;list-style:none;margin:0;padding:var(--sp-4) var(--sp-5);border-bottom:1px solid var(--border-subtle);overflow-x:auto;scrollbar-width:none}
@@ -928,6 +930,7 @@ button.list-item:hover,.list-item.clickable:hover{background:var(--surface-soft)
   .next-up .actions{grid-column:1/-1}
   .next-up .actions .btn{flex:1}
   .desk-foot .btn{width:100%;min-width:0}
+  .desk-actions{width:100%;flex-direction:column-reverse}
   .toolbar .search{max-width:none;flex-basis:100%}
   .toolbar select{flex:1 1 140px;min-width:0}
   .toast-region{left:16px;right:16px;bottom:16px;align-items:stretch}

@@ -152,6 +152,28 @@ test('B. reservations: create, retrieve, validation, duplicates', async () => {
   assert.equal((await fd.get('/api/reservations/SSR-0000-0000')).status, 404);
 });
 
+/* ---------------- TEST K: cancelling before arrival ---------------- */
+test('K. cancelling a booking before arrival', async () => {
+  const day = n => { const d = new Date(Date.now() + 8 * 3600e3); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
+  const made = await fd.post('/api/reservations', { guest: 'Cancel Guest', contact: '0917 000 1111', checkIn: day(4), checkOut: day(6), roomType: 'Family', adults: 2, kids: 0, method: 'Cash', amount: 1000, clientRequestId: 'test-cancel-0001' });
+  assert.equal(made.status, 201, JSON.stringify(made.body));
+  const ref = made.data.ref, url = `/api/reservations/${ref}/cancel`;
+  assert.equal((await hk.post(url, { reason: 'Guest cancelled' })).status, 403, 'front desk only');
+  assert.equal((await fd.post(url, { reason: 'x' })).status, 400, 'reason is required');
+  assert.equal((await fd.post(url, { reason: 'Guest cancelled', refund: 1500, method: 'Cash' })).status, 422, 'refund above amount paid');
+  assert.equal((await fd.post(url, { reason: 'Guest cancelled', refund: 500 })).status, 400, 'refund needs a method');
+  const ok = await fd.post(url, { reason: 'Guest cancelled', refund: 600, method: 'GCash' });
+  assert.equal(ok.status, 200, JSON.stringify(ok.body)); assert.equal(ok.data.status, 'Cancelled'); assert.equal(ok.data.paid, 400);
+  assert.equal((await M.Transaction.findOne({ bookingRef: ref, type: 'Refund' })).amount, -600);
+  const again = await fd.post(url, { reason: 'Guest cancelled', refund: 600, method: 'GCash' });
+  assert.equal(again.status, 409); assert.equal(again.error.code, 'ALREADY_DONE');
+  assert.equal(await M.Transaction.countDocuments({ bookingRef: ref, type: 'Refund' }), 1, 'retry must not refund twice');
+  const noShow = await fd.post('/api/reservations/SSR-2026-0724/cancel', { reason: 'Guest did not arrive (no-show)' });
+  assert.equal(noShow.status, 200, JSON.stringify(noShow.body)); assert.equal(noShow.data.status, 'Cancelled');
+  assert.equal(await M.Transaction.countDocuments({ bookingRef: 'SSR-2026-0724', type: 'Refund' }), 0);
+  assert.equal((await fd.post('/api/reservations/SSR-2026-0724/check-in', { roomNumber: '105', adults: 2, kids: 0, method: 'Cash', amount: 2600 })).status, 409, 'a cancelled booking cannot be checked in');
+});
+
 /* ---------------- TEST C: check-in & checkout ---------------- */
 test('C. check-in and checkout with inspection and deposit settlement', async t => {
   await t.test('check-in blocked by outstanding balance; conflicting room rejected', async () => {

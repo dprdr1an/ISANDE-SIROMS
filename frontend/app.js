@@ -151,6 +151,11 @@ async function act(run,o={}){
 const roomCount=s=>rooms.filter(r=>r.status===s).length;
 const occupancyRate=()=>rooms.length?Math.round(roomCount('occupied')/rooms.length*100):0;
 const arrivalsToday=()=>reservations.filter(r=>r.checkIn===T&&['Confirmed','Pending payment','Needs review'].includes(r.status));
+// Bookings whose arrival date has passed but were never checked in (late arrivals or no-shows).
+const overdueArrivals=()=>reservations.filter(r=>r.checkIn<T&&['Confirmed','Pending payment','Needs review'].includes(r.status));
+const daysBetween=(a,b)=>Math.round((Date.parse(b+'T00:00:00Z')-Date.parse(a+'T00:00:00Z'))/864e5);
+// "1 day late", or a no-show note once the whole stay is in the past.
+const lateText=r=>r.checkOut<=T?`stay ended ${fmtDay(r.checkOut)} · possible no-show`:`${plural(daysBetween(r.checkIn,T),'day')} late`;
 const departuresToday=()=>rooms.filter(r=>r.stay&&r.stay.checkOut===T);
 // Pre-arrival bookings that still owe money (in-house balances are settled at checkout).
 const pendingPayments=()=>reservations.filter(r=>resBal(r)>0&&['Confirmed','Pending payment','Needs review'].includes(r.status));
@@ -580,8 +585,8 @@ function fdDash(){
  const avail=rooms.filter(r=>r.status==='available');
  const refunds=depositRefundsToday();
  const openReq=guestRequests.filter(r=>r.status!=='Delivered');
- const attention=pend.length+dmg.length;
- const summary=`${plural(arr.length,'arrival')} and ${plural(dep.length,'departure')} today${attention?` · <span class="warn-text">${plural(attention,'booking')} need payment</span>`:''}.`;
+ const attention=pend.length+dmg.length;const lateCount=overdueArrivals().length;
+ const summary=`${plural(arr.length,'arrival')} and ${plural(dep.length,'departure')} today${attention?` · <span class="warn-text">${plural(attention,'booking')} need payment</span>`:''}${lateCount?` · <span class="warn-text">${plural(lateCount,'overdue arrival')}</span>`:''}.`;
  const head=dashHead(summary,`<button class="btn btn-secondary" data-desk-tab="walkinRegistration" type="button">${icon('user-plus','sm')}Walk-in</button><button class="btn btn-secondary" data-desk-tab="guestCheckout" type="button">${icon('door-out','sm')}Check-out desk</button>`);
  const k=kpis([
    {label:"Today's arrivals",value:arr.length,sub:`${ready} ready · ${arr.length-ready} owe a balance`,icon:'door-in',attr:'data-desk-tab="reservationCheckin"'},
@@ -602,9 +607,11 @@ function fdDash(){
      return listItem({lead:r.n,title:esc(r.stay.guest),sub:`${plural(nights(r.stay.checkIn,r.stay.checkOut),'night')} · ${r.type}`,meta,actions:`<button class="btn ${st==='pending'?'btn-secondary':'btn-primary'} btn-sm" data-checkout-room="${r.n}" type="button">${label}</button>`});
    })):empty('No departures today.','',{compact:true,ok:true}),'',{flush:dep.length>0,icon:'door-out',count:dep.length});
 
+ const late=overdueArrivals();
  const actionItems=[
+   ...late.map(r=>listItem({lead:r.room&&r.room!=='—'?r.room:'—',leadTone:'warning',title:`${esc(r.guest)} · not checked in${resBal(r)>0?` · ${money(resBal(r))} due`:''}`,sub:`${r.ref} · expected ${fmtDay(r.checkIn)} · ${lateText(r)}`,actions:`<button class="btn btn-secondary btn-sm" data-checkin-res="${r.ref}" type="button">Check in</button>`})),
    ...dmg.map(r=>{const rm=rooms.find(x=>x.n===r.room);const extra=rm&&rm.stay?depositMath(rm.stay).extra:0;return listItem({lead:r.room,leadTone:'danger',title:`${esc(r.guest)} · damage payment`,sub:`${money(extra)} above the deposit · checkout on hold`,actions:`<button class="btn btn-primary btn-sm" data-checkout-room="${r.room}" type="button">Settle</button>`});}),
-   ...pend.map(r=>listItem({lead:r.room&&r.room!=='—'?r.room:'—',leadTone:'warning',title:`${esc(r.guest)} · ${money(resBal(r))} due`,sub:`${r.ref} · arrives ${fmtDay(r.checkIn)}`,actions:`<button class="btn btn-secondary btn-sm" data-open-res="${r.ref}" type="button">Settle</button>`})),
+   ...pend.filter(r=>r.checkIn>=T).map(r=>listItem({lead:r.room&&r.room!=='—'?r.room:'—',leadTone:'warning',title:`${esc(r.guest)} · ${money(resBal(r))} due`,sub:`${r.ref} · arrives ${fmtDay(r.checkIn)}`,actions:`<button class="btn btn-secondary btn-sm" data-open-res="${r.ref}" type="button">Settle</button>`})),
    ...insp.map(r=>listItem({lead:r.n,leadTone:'info',title:`${esc(r.stay.guest)} · inspection in progress`,sub:`${r.stay.ref} · housekeeping is checking the room`,actions:`<button class="btn btn-secondary btn-sm" data-open-inspection="${r.n}" type="button">View</button>`}))
  ];
  const attentionCard=card('Needs attention','Payments and checkouts waiting on the desk',
@@ -839,7 +846,7 @@ function renderReservations(){
  $('reservationTable').innerHTML=list.map(r=>{const n=nights(r.checkIn,r.checkOut);return `<tr class="clickable" data-view-res="${r.ref}" data-rowclick tabindex="0" aria-label="Open reservation ${r.ref} for ${esc(r.guest)}">
    <td class="primary-cell" data-label="Guest"><span class="cell-main">${esc(r.guest)}</span><small>${esc(r.contact)}</small></td>
    <td data-label="Reference"><span class="ref">${r.ref}</span><small><span class="source-pill">${r.source}</span></small></td>
-   <td data-label="Stay">${fmtDay(r.checkIn)} – ${fmtDay(r.checkOut)}<small>${plural(n,'night')}${r.checkIn===T&&['Confirmed','Pending payment','Needs review'].includes(r.status)?' · <span class="warn-text">arrives today</span>':''}</small></td>
+   <td data-label="Stay">${fmtDay(r.checkIn)} – ${fmtDay(r.checkOut)}<small>${plural(n,'night')}${['Confirmed','Pending payment','Needs review'].includes(r.status)?(r.checkIn===T?' · <span class="warn-text">arrives today</span>':r.checkIn<T?` · <span class="warn-text">not checked in · ${lateText(r)}</span>`:''):''}</small></td>
    <td data-label="Room">${r.room==='—'?'<span class="text-3">Not assigned</span>':`<strong>${r.room}</strong>`}<small>${r.roomType}</small></td>
    <td data-label="Guests">${r.adults}A${r.kids?` · ${r.kids}C`:''}</td>
    <td class="num" data-label="Balance">${resBal(r)>0?`<span class="warn-text">${money(resBal(r))}</span>`:'<span class="ok-text">Paid</span>'}</td>
@@ -1153,20 +1160,53 @@ function refreshTransactionForms(){
  if(inHouse.some(r=>r.n===prevOut))$('checkoutGuest').value=prevOut;
  // A newly selected reservation picks up its guest count and best room.
  if($('checkinReservation').value!==lastCheckinRef)applyCheckinReservation();
- $('countCheckin').textContent=arrivalsToday().length||'';
+ $('countCheckin').textContent=(arrivalsToday().length+overdueArrivals().length)||'';
  $('countCheckout').textContent=inHouse.filter(r=>r.stay.checkOut===T||r.stay.inspStatus!=='none').length||'';
  renderCheckinQueue();renderCheckoutQueue();
  updateCheckinSummary();updateWalkinSummary();updateCheckoutSummary();
 }
 const fmdSafe=s=>s?fmtDay(s):'';
+/* Cancel a booking that has not checked in (front desk). The server records the
+   reason, writes any refund to the ledger, and notifies the manager. */
+async function cancelBooking(ref){
+ const r=reservations.find(x=>x.ref===ref);if(!r)return warn('Select a reservation first.');
+ if(!CHECKIN_ELIGIBLE.includes(r.status))return warn(`${r.guest} is no longer awaiting check-in.`);
+ const paid=r.paid||0;
+ const reasons=r.checkIn<T?['Guest did not arrive (no-show)','Guest cancelled','Duplicate booking','Booking entered by mistake','Other']:['Guest cancelled','Duplicate booking','Booking entered by mistake','Guest did not arrive (no-show)','Other'];
+ const pending=confirmDialog({title:`Cancel booking ${r.ref}?`,
+   body:`<p>${esc(r.guest)}’s booking will be cancelled and removed from the check-in queue. This cannot be undone.</p>
+   ${rows([['Stay',`${fmtDay(r.checkIn)} – ${fmtDay(r.checkOut)} · ${r.roomType}`],['Amount paid',money(paid)]])}
+   <label class="field mt-4"><span class="field-label">Reason</span><select id="cancelReason">${reasons.map(x=>`<option>${x}</option>`).join('')}</select></label>
+   <label class="field mt-4" id="cancelOtherWrap" hidden><span class="field-label">Describe the reason</span><input id="cancelOther" maxlength="150" placeholder="e.g. Guest changed travel dates"></label>
+   ${paid>0?`<div class="form-grid mt-4">
+     <label class="field"><span class="field-label">Refund to guest <span class="field-hint">₱0 to ${money(paid)}</span></span><input id="cancelRefund" type="number" min="0" max="${paid}" step="50" value="0" inputmode="decimal"></label>
+     <label class="field"><span class="field-label">Refund method</span><select id="cancelMethod"><option>Cash</option><option>Card</option><option>GCash</option><option>Maya</option><option>Bank transfer</option></select></label>
+   </div><p class="field-hint mt-4">Any amount not refunded is kept by the hotel and noted on the booking.</p>`:''}`,
+   confirmLabel:'Cancel booking',cancelLabel:'Keep booking',danger:true,focus:'cancelReason',
+   validate:()=>{
+     if($('cancelReason').value==='Other'&&($('cancelOther').value||'').trim().length<3){warn('Describe the reason for cancelling.');$('cancelOther').focus();return false;}
+     if(paid>0){const v=$('cancelRefund').value.trim(),n=Number(v);
+       if(v===''||!Number.isInteger(n)||n<0||n>paid){warn(`Enter a whole-peso refund from ₱0 to ${money(paid)}.`);$('cancelRefund').focus();return false;}}
+     return true;
+   }});
+ $('cancelReason').onchange=()=>{const other=$('cancelReason').value==='Other';$('cancelOtherWrap').hidden=!other;if(other)$('cancelOther').focus();};
+ if(!await pending)return;
+ const sel=$('cancelReason').value;
+ const reason=sel==='Other'?$('cancelOther').value.trim():sel;
+ const refund=paid>0?Number($('cancelRefund').value):0;
+ const body={reason,refund};if(refund>0)body.method=$('cancelMethod').value;
+ const ok=await act(()=>API.post(`/api/reservations/${encodeURIComponent(r.ref)}/cancel`,body),
+   {button:$('checkinCancelBtn'),success:`Booking ${r.ref} for ${r.guest} cancelled${refund>0?` · ${money(refund)} refunded`:''}.`});
+ if(ok){lastCheckinRef=null;refreshTransactionForms();}
+}
 function renderCheckinQueue(){
  const q=($('checkinQueueSearch').value||'').trim().toLowerCase();
  const sel=$('checkinReservation').value;
  const eligible=reservations.filter(r=>CHECKIN_ELIGIBLE.includes(r.status)&&(!q||`${r.guest} ${r.ref} ${r.room}`.toLowerCase().includes(q)));
- const groups=[['Arriving today',eligible.filter(r=>r.checkIn<=T)],['Upcoming',eligible.filter(r=>r.checkIn>T)]];
+ const groups=[['Overdue',eligible.filter(r=>r.checkIn<T)],['Arriving today',eligible.filter(r=>r.checkIn===T)],['Upcoming',eligible.filter(r=>r.checkIn>T)]];
  $('checkinQueue').innerHTML=eligible.length?groups.filter(g=>g[1].length).map(([label,items])=>`<p class="queue-group">${label} · ${items.length}</p>`+items.map(r=>`<button type="button" class="queue-item${r.ref===sel?' active':''}" data-pick-checkin="${r.ref}" aria-pressed="${r.ref===sel}">
    <span class="li-lead">${r.room&&r.room!=='—'?r.room:initials(r.guest)}</span>
-   <span class="qi-main"><span class="qi-title">${esc(r.guest)}</span><span class="qi-sub">${r.ref} · ${fmtDay(r.checkIn)} · ${r.roomType}</span></span>
+   <span class="qi-main"><span class="qi-title">${esc(r.guest)}</span><span class="qi-sub">${r.ref} · ${r.checkIn<T?`<span class="warn-text">expected ${fmtDay(r.checkIn)} · ${lateText(r)}</span>`:fmtDay(r.checkIn)} · ${r.roomType}</span></span>
    ${resBal(r)>0?chip(money(resBal(r)),'warning',{sm:true}):chip('Paid','success',{sm:true})}
  </button>`).join('')).join(''):empty(q?'No matches.':'No reservations awaiting check-in.',q?'Try another name or reference.':'Imported and manual bookings appear here.',{compact:true,ok:!q});
  bindAll($('checkinQueue'));
@@ -1237,7 +1277,8 @@ function updateCheckinSummary(){
      <div class="fact ${due>0?'due':'ok'}"><span>Balance due</span><strong>${money(due)}</strong></div>
    </div>`
    +(r.status==='Needs review'?`<div style="padding:0 20px 16px"><div class="callout warning">${icon('alert-circle','sm')}<span><strong>Needs review.</strong> Confirm the booking details with the guest before taking payment.</span></div></div>`:'')
-   +(r.checkIn>T?`<div style="padding:0 20px 16px"><div class="callout info">${icon('info','sm')}<span>This booking arrives on <strong>${fmtDay(r.checkIn)}</strong>.</span></div></div>`:'');
+   +(r.checkIn>T?`<div style="padding:0 20px 16px"><div class="callout info">${icon('info','sm')}<span>This booking arrives on <strong>${fmtDay(r.checkIn)}</strong>.</span></div></div>`:'')
+   +(r.checkIn<T?`<div style="padding:0 20px 16px"><div class="callout warning">${icon('alert-circle','sm')}<span><strong>Overdue.</strong> This guest was expected on ${fmtDay(r.checkIn)} (${lateText(r)}). Check them in if they have arrived, or cancel the booking.</span></div></div>`:'');
  setPayBox('checkinPayBox','checkinBalance',left);
  $('checkinFill').disabled=due<=0;
  $('checkinFill').textContent=due>0?`Full balance ${money(due)}`:'No balance';
@@ -1390,6 +1431,7 @@ function wireTransactionForms(){
  $('checkoutFill').onclick=()=>{$('checkoutPaid').value=+$('checkoutFill').dataset.amount||0;updateCheckoutSummary();};
  $('checkoutQueueSearch').oninput=renderCheckoutQueue;
 
+ $('checkinCancelBtn').onclick=()=>{const r=currentRes();if(r)cancelBooking(r.ref);else warn('Select a reservation first.');};
  $('checkinForm').onsubmit=async e=>{
    e.preventDefault();
    const r=currentRes();if(!r)return warn('Select a reservation first.');

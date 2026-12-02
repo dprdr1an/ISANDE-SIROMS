@@ -80,6 +80,9 @@ r.post('/reservations/walk-in', FRONT, validate(z.object({
 r.post('/reservations/:ref/check-in', FRONT, validate(refParam, 'params'), validate(z.object({
   roomNumber, adults: z.number().int().min(1).max(10), kids: z.number().int().min(0).max(10), ...payment
 })), wrap(async (req, res) => send(res, vmReservation(await reservations.checkIn(req.user, req.params.ref, req.body), true))));
+r.post('/reservations/:ref/cancel', FRONT, validate(refParam, 'params'), validate(z.object({
+  reason: text(200, 3), refund: pesos.default(0), method: method.optional()
+})), wrap(async (req, res) => send(res, vmReservation(await reservations.cancel(req.user, req.params.ref, req.body), true))));
 r.post('/reservations/:ref/checkout/start', FRONT, validate(refParam, 'params'), validate(z.object({ ...payment, note: text(500).optional() })),
   wrap(async (req, res) => send(res, vmReservation(await reservations.startCheckout(req.user, req.params.ref, req.body), true))));
 r.post('/reservations/:ref/checkout/complete', FRONT, validate(refParam, 'params'), validate(z.object({ ...payment })),
