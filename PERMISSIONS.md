@@ -39,7 +39,7 @@ without the page. This is covered by test N.
 | Assign / reassign housekeeping tasks | Supervisor | |
 | Start a cleaning task, submit it for inspection | Housekeeper (the assigned one only) | Submitting can report damaged items, which become work orders |
 | Approve a cleaning or return it for recleaning | Supervisor | Approval waits until any work order on the room awaiting assessment has been assessed |
-| Checkout room inspection | Housekeeper, Supervisor | |
+| Checkout room inspection | Housekeeper, Supervisor | Damage found here goes to maintenance; the guest is charged only if a charge is entered |
 | **Report a maintenance issue / create a ticket** | **Housekeeper, Supervisor** | The reporter is always the signed-in user |
 | Assess a work order (priority, room impact, technician) | Supervisor | |
 | Update repair progress / resolve | Maintenance Staff | Only work orders already assessed |
@@ -60,6 +60,8 @@ without the page. This is covered by test N.
 |---|:-:|:-:|:-:|:-:|
 | Report an issue (directly) | ✓ | ✓ (as "Create maintenance ticket") | | |
 | Report damage while submitting a cleaning task | ✓ | | | |
+| Report damage during the cleaning inspection | | ✓ | | |
+| Report damage during the checkout inspection (optionally charging the guest) | ✓ | ✓ | | |
 | See the Maintenance page | | ✓ | ✓ | ✓ (view only) |
 | See tickets awaiting assessment | own reports, on their dashboard | ✓ | | ✓ |
 | Assess and forward to a technician | | ✓ | | |

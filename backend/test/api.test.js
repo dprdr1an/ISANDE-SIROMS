@@ -412,7 +412,7 @@ test('M. maintenance reporting: three ways in, one work order, reporter from the
     assert.equal((await sup.post(`/api/maintenance/${faucetId}/assess`, { priority: 'Medium', impact: 'Room must be taken offline', technicianId: carlo.id })).status, 200);
     assert.equal((await sup.post(`/api/maintenance/${lamp.id}/assess`, { priority: 'Low', impact: 'Room can stay in use', technicianId: carlo.id })).status, 200);
     const ok = await sup.post(`/api/housekeeping/tasks/${task.id}/review`, { decision: 'approve', checklist: [true, true, true, true, true] });
-    assert.equal(ok.status, 200); assert.equal(ok.data.roomStatus, null, 'room held for maintenance is not made available');
+    assert.equal(ok.status, 200); assert.equal(ok.data.roomStatus, 'maintenance', 'room held for maintenance is not made available');
     assert.equal((await room(fd, '301')).status, 'maintenance');
   });
 
@@ -474,6 +474,44 @@ test('M. maintenance reporting: three ways in, one work order, reporter from the
     assert.equal(ok.status, 200);
     assert.equal((await mt.get('/api/maintenance')).data.find(x => x.id === k.id).reportedBy, 'Liza Mendoza');
     assert.equal((await sup.post(url, { damages: [shower] })).status, 409, 'only while the room is waiting for inspection');
+  });
+
+  await t.test('checkout inspection: damage goes to maintenance once, with an optional guest charge', async () => {
+    assert.equal((await fd.post('/api/reservations/SSR-0719/checkout/start', { method: 'Cash', amount: 0 })).status, 200);
+    const st = await room(hk, '206');
+    const body = {
+      checklist: [false, true, false, true, true, true],
+      findings: [{ category: 'Missing Item', item: 'Bath towel', qty: 1, cost: 150 }],
+      damages: [
+        { item: 'Bathroom mirror', category: 'Furniture / Fixture', description: 'Mirror cracked across the middle.', charge: 850, reportedBy: joy.id },
+        { item: 'Aircon', category: 'Air-conditioning', description: 'Aircon blows warm air.', priority: 'High' }
+      ]
+    };
+    const r = await hk.post(`/api/inspections/${st.stay.inspectionId}/submit`, body);
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    assert.equal(r.data.settlement.damages, 1000, 'only the charged damage and the towel come out of the deposit');
+    assert.equal(r.data.incidents.length, 2);
+    const mirrorInc = r.data.incidents.find(i => i.item === 'Bathroom mirror');
+    assert.equal(mirrorInc.category, 'Damaged Item'); assert.equal(mirrorInc.cost, 850);
+    assert.equal(r.data.tickets.length, 2);
+    const [mirror, aircon] = r.data.tickets;
+    assert.equal(mirror.source, 'checkout'); assert.equal(mirror.room, '206'); assert.equal(mirror.reportedBy, 'Ana Cruz');
+    assert.equal(mirror.incidentRef, mirrorInc._id, 'work order linked to the guest charge');
+    assert.equal(aircon.incidentRef, null, 'not charged to the guest');
+    assert.equal(aircon.suggestedPriority, 'High'); assert.equal(aircon.stage, 'assessment');
+    assert.equal((await hk.post(`/api/inspections/${st.stay.inspectionId}/submit`, body)).status, 409);
+    assert.equal(await ticketsFor({ roomNumber: '206', source: 'checkout' }), 2, 'no duplicates on retry');
+    // aircon must go offline: the guest is still in the room, so the hold applies after cleaning
+    assert.equal((await sup.post(`/api/maintenance/${aircon.id}/assess`, { priority: 'High', impact: 'Room must be taken offline', technicianId: carlo.id })).status, 200);
+    assert.equal((await sup.post(`/api/maintenance/${mirror.id}/assess`, { priority: 'Medium', impact: 'Room can stay in use', technicianId: carlo.id })).status, 200);
+    assert.equal((await fd.post('/api/reservations/SSR-0719/checkout/complete', { method: 'Cash', amount: 0 })).status, 200);
+    const task = (await state(sup)).tasks.find(x => x.room === '206' && x.kind !== 'inspection' && x.status !== 'Completed');
+    assert.equal((await sup.patch(`/api/housekeeping/tasks/${task.id}/assign`, { assigneeId: ana.id })).status, 200);
+    assert.equal((await hk.post(`/api/housekeeping/tasks/${task.id}/start`)).status, 200);
+    assert.equal((await hk.post(`/api/housekeeping/tasks/${task.id}/submit`, {})).status, 200);
+    const ok = await sup.post(`/api/housekeeping/tasks/${task.id}/review`, { decision: 'approve', checklist: [true, true, true, true, true] });
+    assert.equal(ok.status, 200); assert.equal(ok.data.roomStatus, 'maintenance', 'cleaned room is held for the offline work order');
+    assert.equal((await room(fd, '206')).status, 'maintenance');
   });
 
   await t.test('a ticket with no recorded reporter shows "Unknown", not a guessed name', async () => {

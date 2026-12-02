@@ -22,8 +22,9 @@ const MaintenanceTicketSchema = new Schema({
   item: { type: String, trim: true, maxlength: 80, default: '' },              // damaged item or equipment
   notes: { type: String, trim: true, maxlength: 500, default: '' },
   suggestedPriority: { type: String, enum: [...TICKET_PRIORITIES, null], default: null }, // reporter's suggestion; the supervisor sets `priority`
-  source: { type: String, enum: ['report', 'cleaning', 'supervisor', 'inspection'], default: 'report' },
+  source: { type: String, enum: ['report', 'cleaning', 'supervisor', 'inspection', 'checkout'], default: 'report' },
   task: { type: Schema.Types.ObjectId, ref: 'HousekeepingTask', default: null }, // cleaning task it was reported from
+  incident: { type: Schema.Types.ObjectId, ref: 'Incident', default: null },   // guest charge for the same damage (checkout inspection)
   priority: { type: String, enum: [...TICKET_PRIORITIES, null], default: null },
   impact: { type: String, enum: [...TICKET_IMPACTS, null], default: null },
   status: { type: String, enum: TICKET_STATUSES, default: 'Awaiting assessment' },

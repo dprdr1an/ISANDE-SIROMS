@@ -124,10 +124,12 @@ r.post('/inspections/:id/submit', allow('housekeeper', 'supervisor'), validate(i
     category: z.enum(B.INCIDENT_CATEGORIES), item: text(120), description: text(1000).optional(),
     qty: z.number().int().min(1).max(999), cost: pesos.max(1000000), photos: z.number().int().min(0).max(20).optional(), remarks: text(1000).optional()
   })).max(30).default([]),
+  // Damaged or not working: each becomes a work order; `charge` > 0 also charges the guest.
+  damages: z.array(damageItem.extend({ charge: pesos.max(1000000).optional() })).max(5).default([]),
   remarks: text(1000).optional()
 })), wrap(async (req, res) => {
   const out = await inspections.submit(req.user, req.params.id, req.body);
-  send(res, { inspection: json(out.inspection), settlement: out.settlement, incidents: out.incidents.map(vmIncident) });
+  send(res, { inspection: json(out.inspection), settlement: out.settlement, incidents: out.incidents.map(vmIncident), tickets: out.tickets.map(vmTicket) });
 }));
 
 /* ---------------- Incidents ---------------- */

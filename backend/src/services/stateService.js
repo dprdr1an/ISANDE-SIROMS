@@ -60,7 +60,7 @@ const vmTicket = t => ({
   // A ticket with no recorded reporter shows "Unknown" rather than a guessed name.
   reportedBy: t.reportedByName || 'Unknown', reportedById: t.reportedBy ? String(t.reportedBy) : null,
   reportedAt: isoLocal(t.reportedAt), resolvedAt: t.resolvedAt ? isoLocal(t.resolvedAt) : undefined,
-  item: t.item || '', notes: t.notes || '', suggestedPriority: t.suggestedPriority || null, source: t.source || 'report', taskId: t.task ? String(t.task) : null,
+  item: t.item || '', notes: t.notes || '', suggestedPriority: t.suggestedPriority || null, source: t.source || 'report', taskId: t.task ? String(t.task) : null, incidentRef: t.incident ? String(t.incident) : null,
   parts: t.parts, history: t.history.map(h => ({ when: isoLocal(h.at), who: h.byName || 'Unknown', what: h.what }))
 });
 const vmRequest = q => ({ id: String(q._id), requestNo: q.requestNo, room: q.roomNumber, guest: q.guestName, items: q.items.map(i => ({ name: i.name, qty: i.qty, price: i.unitPrice })), notes: q.notes, status: q.status, createdAt: isoLocal(q.createdAt), by: q.createdByName });

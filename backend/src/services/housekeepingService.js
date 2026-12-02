@@ -160,9 +160,16 @@ async function review(user, id, { decision, checklist = [], note = '' }) {
       const insp = { result: 'Approved', at: new Date(), ...actor(user), note, checklist: results, reworked: !!t.reworked };
       const updated = await transition(HousekeepingTask, { _id: t._id, status: 'Ready for Inspection' },
         { $set: { status: 'Completed', completedAt: new Date(), lastInspection: insp }, $push: { inspections: insp }, $unset: { openKey: 1 } }, s);
-      const room = await Room.findOneAndUpdate({ _id: t.room, currentReservation: null, status: { $ne: 'maintenance' } },
-        { $set: { status: 'available' }, $push: { statusHistory: { ...actor(user), what: 'Approved after cleaning inspection — available' } } }, opt(s, { new: true }));
-      await notify(['frontdesk'], 'Room available', room ? `Room ${t.roomNumber} passed inspection and is ready for guests.` : `Room ${t.roomNumber} passed cleaning inspection.`, s);
+      // A work order assessed as "Room must be taken offline" while a guest was still in the
+      // room (e.g. found at the checkout inspection) could not hold the room then; hold it now.
+      const offline = await MaintenanceTicket.findOne({ room: t.room, stage: 'assigned', impact: 'Room must be taken offline' }, null, opt(s));
+      const room = offline
+        ? await Room.findOneAndUpdate({ _id: t.room, currentReservation: null },
+          { $set: { status: 'maintenance' }, $push: { statusHistory: { ...actor(user), what: `Cleaning approved — held offline for ${offline.ticketNo} ${offline.issue}` } } }, opt(s, { new: true }))
+        : await Room.findOneAndUpdate({ _id: t.room, currentReservation: null, status: { $ne: 'maintenance' } },
+          { $set: { status: 'available' }, $push: { statusHistory: { ...actor(user), what: 'Approved after cleaning inspection — available' } } }, opt(s, { new: true }));
+      if (room && room.status === 'available') await notify(['frontdesk'], 'Room available', `Room ${t.roomNumber} passed inspection and is ready for guests.`, s);
+      else await notify(['frontdesk'], 'Room cleaned', `Room ${t.roomNumber} passed cleaning inspection${offline ? ` but is held for maintenance (${offline.ticketNo})` : ''}.`, s);
       return { task: updated, roomStatus: room ? room.status : null };
     }
     const insp = { result: 'Returned for recleaning', at: new Date(), ...actor(user), note, checklist: results };

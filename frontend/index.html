@@ -640,21 +640,33 @@
 
 <!-- Checkout room inspection -->
 <div class="modal-backdrop" id="roomInspectBackdrop"><div class="modal modal-lg" role="dialog" aria-modal="true" aria-labelledby="roomInspectTitle">
-  <header class="modal-head"><div><p class="eyebrow">Checkout inspection</p><h2 id="roomInspectTitle">Room inspection</h2><p class="modal-desc">Check the room before the guest is checked out. Findings are charged against the security deposit.</p></div><button class="icon-btn plain modal-close" data-close="roomInspectBackdrop" type="button" aria-label="Close"><svg class="icon"><use href="#i-x"/></svg></button></header>
+  <header class="modal-head"><div><p class="eyebrow">Checkout inspection</p><h2 id="roomInspectTitle">Room inspection</h2><p class="modal-desc">Check the room before the guest is checked out. Damage goes to maintenance; anything the guest is charged for comes out of the security deposit.</p></div><button class="icon-btn plain modal-close" data-close="roomInspectBackdrop" type="button" aria-label="Close"><svg class="icon"><use href="#i-x"/></svg></button></header>
   <form class="modal-form" id="roomInspectForm" novalidate>
     <div class="modal-body">
       <div class="insp-meta" id="roomInspectMeta"></div>
       <section class="insp-section">
-        <div class="insp-section-head"><h3><span class="chip tone-dark sm">1</span> Inspection checklist</h3><span class="insp-hint">Untick anything that fails and record it as a finding below.</span></div>
+        <div class="insp-section-head"><h3><span class="chip tone-dark sm">1</span> Inspection checklist</h3><span class="insp-hint">Untick anything that fails and report it below.</span></div>
         <div class="checklist" id="roomInspectChecklist"></div>
       </section>
       <section class="insp-section">
-        <div class="insp-section-head"><h3><span class="chip tone-dark sm">2</span> Findings</h3><span class="insp-hint">Damaged items, missing items or other incidents.</span></div>
-        <div class="findings" id="inspectFindings"></div>
-        <div class="finding-add"><button type="button" class="btn btn-secondary btn-sm" data-add-finding="Damaged Item"><svg class="icon sm"><use href="#i-plus"/></svg>Damaged item</button><button type="button" class="btn btn-secondary btn-sm" data-add-finding="Missing Item"><svg class="icon sm"><use href="#i-plus"/></svg>Missing item</button><button type="button" class="btn btn-secondary btn-sm" data-add-finding="Other Incident"><svg class="icon sm"><use href="#i-plus"/></svg>Other incident</button></div>
+        <div class="insp-section-head"><h3><span class="chip tone-dark sm">2</span> Damaged or not working</h3><span class="insp-hint">Goes to maintenance. Charge the guest only if they caused it.</span></div>
+        <fieldset class="damage-q"><legend class="field-label">Did you find anything damaged or not working in this room?</legend>
+          <div class="damage-choice">
+            <label class="check-row"><input type="radio" name="roomInspectDamage" value="no" checked> No, nothing to report</label>
+            <label class="check-row"><input type="radio" name="roomInspectDamage" value="yes"> Yes, report it to maintenance</label>
+          </div>
+        </fieldset>
+        <div id="roomInspectDamageItems" class="damage-items" hidden></div>
+        <button class="btn btn-secondary btn-sm mt-4" type="button" id="roomInspectDamageAddBtn" hidden><svg class="icon sm"><use href="#i-plus"/></svg>Add another item</button>
+        <p class="field-hint mt-4" id="roomInspectDamageReporter" hidden></p>
       </section>
       <section class="insp-section">
-        <div class="insp-section-head"><h3><span class="chip tone-dark sm">3</span> Security deposit settlement</h3><span class="insp-hint">Calculated automatically from the findings.</span></div>
+        <div class="insp-section-head"><h3><span class="chip tone-dark sm">3</span> Missing items and other charges</h3><span class="insp-hint">Charged against the security deposit.</span></div>
+        <div class="findings" id="inspectFindings"></div>
+        <div class="finding-add"><button type="button" class="btn btn-secondary btn-sm" data-add-finding="Missing Item"><svg class="icon sm"><use href="#i-plus"/></svg>Missing item</button><button type="button" class="btn btn-secondary btn-sm" data-add-finding="Other Incident"><svg class="icon sm"><use href="#i-plus"/></svg>Other incident</button></div>
+      </section>
+      <section class="insp-section">
+        <div class="insp-section-head"><h3><span class="chip tone-dark sm">4</span> Security deposit settlement</h3><span class="insp-hint">Calculated automatically from the charges.</span></div>
         <div id="depositSettlement"></div>
       </section>
       <section class="insp-section">

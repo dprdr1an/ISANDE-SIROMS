@@ -117,7 +117,7 @@ Booking status flow:
 |---|---|---|---|
 | GET | `/inspections?status=Pending\|Completed` | page: inspection | |
 | GET | `/inspections/:id` | page: inspection | |
-| POST | `/inspections/:id/submit` | housekeeper, supervisor | `{ checklist, findings: [{ category, item, description?, qty, cost, photos?, remarks? }], remarks? }`. Creates incident reports and computes the deposit settlement. Submitting a second time returns 409 `ALREADY_DONE`. |
+| POST | `/inspections/:id/submit` | housekeeper, supervisor | `{ checklist, findings: [{ category, item, description?, qty, cost, photos?, remarks? }], remarks? }`. Creates incident reports and computes the deposit settlement. Submitting a second time returns 409 `ALREADY_DONE`. Optional `damages: [{ item, category, description, priority?, notes?, charge? }]` (max 5): things found damaged or not working. Each becomes a maintenance work order reported by the inspector (`source: "checkout"`); if `charge` > 0 it is also a Damaged Item charge to the guest, linked to the work order. Response adds `tickets`. |
 | GET | `/incidents?status=&category=` | page: incidents | |
 | GET | `/incidents/:key` | page: incidents | `key` = `INC-1234` or an id |
 | PATCH | `/incidents/:key/status` | frontdesk, manager | `{ status: "Paid" \| "Waived", note? }`. A waiver re-evaluates *Pending Damage Payment*. |

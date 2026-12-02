@@ -4,8 +4,14 @@
  * Housekeeping submits findings; each finding becomes an Incident and the
  * deposit settlement is computed on the server. The booking then moves to
  * Inspection Completed or Pending Damage Payment.
+ *
+ * `damages` are things found damaged or not working (the same step as the
+ * cleaning screens). Each becomes a maintenance work order reported by the
+ * inspector; if `charge` > 0 it is also a "Damaged Item" charge to the guest,
+ * linked to the work order, so the item is entered only once.
  */
-const { Inspection, Incident, Reservation, HousekeepingTask } = require('../models');
+const { Inspection, Incident, Reservation, HousekeepingTask, Room } = require('../models');
+const maintenance = require('./maintenanceService');
 const { CHECKOUT_INSPECT_CHECKS, DEPOSIT } = require('../config/business');
 const { runWorkflow, opt, insertOnce } = require('../utils/workflow');
 const { notFound, conflict, badRequest } = require('../utils/errors');
@@ -19,7 +25,7 @@ async function get(id) {
   return i;
 }
 
-async function submit(user, id, { checklist = [], findings = [], remarks = '' }) {
+async function submit(user, id, { checklist = [], findings = [], damages = [], remarks = '' }) {
   const insp = await Inspection.findById(id);
   if (!insp) throw notFound('Inspection');
   if (insp.status === 'Completed') throw conflict(`Room ${insp.roomNumber} has already been inspected.`, 'ALREADY_DONE');
@@ -27,8 +33,27 @@ async function submit(user, id, { checklist = [], findings = [], remarks = '' })
   if (!r || r.status !== 'Pending Room Inspection') throw conflict('This booking is not waiting for a checkout inspection.');
   findings.forEach((f, i) => { if (!f.item.trim()) throw badRequest(`Finding ${i + 1} needs an item or facility name.`); });
   const results = CHECKOUT_INSPECT_CHECKS.map((item, i) => ({ item, passed: checklist[i] !== false }));
+  const room = damages.length ? await Room.findById(insp.room) : null;
+  const hkTask = damages.length ? await HousekeepingTask.findOne({ inspection: insp._id }) : null;
   return runWorkflow(async s => {
-    const created = [];
+    const created = [], tickets = [];
+    for (let i = 0; i < damages.length; i++) {
+      const d = damages[i];
+      let charge = null;
+      if (d.charge > 0) {
+        charge = await insertOnce(Incident, {
+          idempotencyKey: `inspection:${insp._id}:damage:${i}`, incidentId: await REFS.incident(s),
+          reservation: r._id, inspection: insp._id, bookingRef: r.ref, roomNumber: insp.roomNumber, guestName: r.guest.name,
+          category: 'Damaged Item', item: d.item.trim(), description: d.description || '', qty: 1, unitCost: d.charge, photos: 0, remarks: d.notes || '',
+          status: 'Pending', reportedBy: user._id, reportedByName: user.name,
+          statusHistory: [{ status: 'Pending', at: new Date(), ...actor(user), note: 'Recorded during checkout inspection; sent to maintenance' }]
+        }, s);
+        created.push(charge);
+      }
+      const out = await maintenance.createTicket(user, { ...d, roomNumber: insp.roomNumber },
+        { source: 'checkout', key: `checkout:${insp._id}:${i}`, task: hkTask, room, incident: charge }, s);
+      tickets.push(out.ticket);
+    }
     for (let i = 0; i < findings.length; i++) {
       const f = findings[i];
       created.push(await insertOnce(Incident, {
@@ -53,8 +78,8 @@ async function submit(user, id, { checklist = [], findings = [], remarks = '' })
       $set: { status: 'Completed', completedAt: new Date(), lastInspection: { result: created.length ? 'Issues found' : 'No issues found', at: new Date(), ...actor(user) } },
       $unset: { openKey: 1 }
     }, opt(s));
-    await notify(['frontdesk'], 'Inspection completed', `Room ${insp.roomNumber}: ${created.length ? `${created.length} issue(s), ${fmt(m.damages)} in damages` : 'no issues found'}. Ready for checkout.`, s);
-    return { inspection: done, settlement: m, incidents: created };
+    await notify(['frontdesk'], 'Inspection completed', `Room ${insp.roomNumber}: ${created.length ? `${created.length} issue(s), ${fmt(m.damages)} in damages` : 'no charges'}${tickets.length ? `, ${tickets.length} sent to maintenance` : ''}. Ready for checkout.`, s);
+    return { inspection: done, settlement: m, incidents: created, tickets };
   });
 }
 

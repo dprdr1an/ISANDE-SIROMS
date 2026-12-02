@@ -180,6 +180,7 @@ const ticketLine=t=>`<strong>${esc(t.ticketNo||'Work order')}</strong> · ${esc(
 // How a work order entered the system (shown on the work order and to the supervisor).
 function ticketSource(t){
  if(t.source==='cleaning'){const k=tasks.find(x=>x.id===t.taskId);return `Reported while cleaning${k?` (${esc(k.type)})`:''}`;}
+ if(t.source==='checkout'){const inc=t.incidentRef&&incidents.find(i=>i._id===t.incidentRef);return `Found during the checkout inspection${inc?` · guest charged (${esc(inc.id)})`:''}`;}
  if(t.source==='inspection'){const k=tasks.find(x=>x.id===t.taskId);return `Found during the cleaning inspection${k?` (${esc(k.type)})`:''}`;}
  if(t.source==='supervisor')return 'Created by the housekeeping supervisor';
  return 'Reported directly';
@@ -1586,7 +1587,8 @@ async function advanceTask(id,btn){
 const DAMAGE_CATS=['Plumbing','Air-conditioning','Electrical','Furniture / Fixture','Appliance','Other'];
 // Damage rows are shared by the housekeeper's submit dialog (damageItems) and the
 // supervisor's inspection (inspectDamageItems). Same fields, same validation.
-const DAMAGE_UI={submit:{box:'damageItems',add:'damageAddBtn',radio:'submitDamage'},inspect:{box:'inspectDamageItems',add:'inspectDamageAddBtn',radio:'inspectDamage'}};
+const DAMAGE_UI={submit:{box:'damageItems',add:'damageAddBtn',radio:'submitDamage'},inspect:{box:'inspectDamageItems',add:'inspectDamageAddBtn',radio:'inspectDamage'},
+ checkout:{box:'roomInspectDamageItems',add:'roomInspectDamageAddBtn',radio:'roomInspectDamage',charge:true}};
 function addDamageRow(kind='submit'){
  const ui=DAMAGE_UI[kind],box=$(ui.box);if(box.children.length>=5)return;
  const el=document.createElement('div');el.className='damage-item';
@@ -1597,8 +1599,9 @@ function addDamageRow(kind='submit'){
      <label class="full">What is wrong?<textarea class="dmg-desc" maxlength="1000" placeholder="e.g. Loose bathroom faucet requiring maintenance assessment."></textarea></label>
      <label>Urgency <span class="field-hint">Your suggestion</span><select class="dmg-pr"><option value="">Let the supervisor decide</option><option>High</option><option>Medium</option><option>Low</option></select></label>
      <label>Notes <span class="field-hint">Optional</span><input class="dmg-notes" maxlength="500" autocomplete="off"></label>
+     ${ui.charge?`<label class="full">Charge the guest <span class="field-hint">Leave ₱0 if the guest didn't cause it</span><div class="input-prefix"><span>₱</span><input type="number" min="0" step="50" class="dmg-charge" value="0" inputmode="numeric"></div></label>`:''}
    </div>`;
- el.querySelector('.dmg-remove').onclick=()=>{el.remove();numberDamageRows(kind);};
+ el.querySelector('.dmg-remove').onclick=()=>{el.remove();numberDamageRows(kind);if(ui.charge)updateDepositSettlement();};
  box.appendChild(el);numberDamageRows(kind);
 }
 function numberDamageRows(kind='submit'){
@@ -1633,6 +1636,7 @@ function collectDamages(kind){
    const d={item,category:row.querySelector('.dmg-cat').value,description:desc};
    const pr=row.querySelector('.dmg-pr').value,notes=row.querySelector('.dmg-notes').value.trim();
    if(pr)d.priority=pr;if(notes)d.notes=notes;
+   const ch=row.querySelector('.dmg-charge');if(ch)d.charge=Math.max(0,Math.round(+ch.value)||0);
    out.push(d);
  }
  if(!out.length){warn('Add the damaged item, or choose “No, nothing to report”.');return null;}
@@ -1850,13 +1854,15 @@ function openRoomInspection(roomNo){
  $('roomInspectMeta').innerHTML=`<div><span>Room</span><strong>${roomNo} · ${r.type}</strong></div><div><span>Guest</span><strong>${esc(s.guest)}</strong></div><div><span>Booking</span><strong>${s.ref}</strong></div><div><span>Security deposit</span><strong>${money(s.deposit||0)}</strong></div>`;
  $('roomInspectChecklist').innerHTML=CHECKOUT_INSPECT_CHECKS.map((c,i)=>`<label class="check-row"><input type="checkbox" class="ri-check" checked data-c="${i}"> ${c}</label>`).join('');
  inspectFindings=[];
+ resetDamage('checkout');
+ $('roomInspectDamageReporter').innerHTML=reporterLine();$('roomInspectDamageReporter').hidden=true;
  renderInspectFindings();
  $('roomInspectRemarks').value='';
  openBackdrop('roomInspectBackdrop');
 }
 function renderInspectFindings(){
  const box=$('inspectFindings');
- if(!inspectFindings.length){box.innerHTML=`<div class="no-findings" id="noFindings">${icon('check-circle','sm')}<span>No issues added yet — the room will be recorded as <strong>No issues found</strong>.</span></div>`;updateDepositSettlement();return;}
+ if(!inspectFindings.length){box.innerHTML=`<div class="no-findings" id="noFindings">${icon('check-circle','sm')}<span>No missing items or other charges added.</span></div>`;updateDepositSettlement();return;}
  box.innerHTML=inspectFindings.map((f,i)=>`<div class="finding">
    <div class="finding-head"><span class="fh-left">${chip(f.category,CAT_TONE[f.category],{dot:true})}Finding ${i+1}</span><button type="button" class="icon-btn plain" data-remove-finding="${i}" aria-label="Remove finding ${i+1}" title="Remove">${icon('x','sm')}</button></div>
    <div class="finding-grid">
@@ -1878,15 +1884,24 @@ function renderInspectFindings(){
  updateDepositSettlement();
 }
 const findingCost=f=>f.cost*(f.category==='Missing Item'?f.qty:1);
+// Damage rows in the checkout inspection (only while "Yes" is chosen).
+function checkoutDamageRows(){
+ if((document.querySelector('input[name=roomInspectDamage]:checked')||{}).value!=='yes')return [];
+ return [...$('roomInspectDamageItems').querySelectorAll('.damage-item')].map(r=>Math.max(0,Math.round(+r.querySelector('.dmg-charge').value)||0));
+}
 function updateDepositSettlement(){
  const room=rooms.find(x=>x.n===$('roomInspectForm').dataset.room);
  const deposit=room?.stay?.deposit||0;
- const damages=inspectFindings.reduce((a,f)=>a+findingCost(f),0);
+ const dmg=checkoutDamageRows();
+ const damages=inspectFindings.reduce((a,f)=>a+findingCost(f),0)+dmg.reduce((a,c)=>a+c,0);
  const applied=Math.min(deposit,damages),refund=Math.max(0,deposit-damages),extra=Math.max(0,damages-deposit);
- $('depositSettlement').innerHTML=depositBlock({deposit,damages,applied,refund,extra},'Calculated from the findings above');
- const n=inspectFindings.length;
- $('roomInspectFootNote').innerHTML=n?`${plural(n,'finding')} · ${money(damages)}${extra>0?` · <span class="warn-text">booking moves to Pending Damage Payment</span>`:''}`:'No findings · full deposit refunded';
- $('submitInspectionBtn').textContent=n?'Submit inspection':'Submit — no issues found';
+ $('depositSettlement').innerHTML=depositBlock({deposit,damages,applied,refund,extra},'Calculated from the charges above');
+ const charges=inspectFindings.length+dmg.filter(c=>c>0).length;
+ const parts=[];
+ if(dmg.length)parts.push(`${plural(dmg.length,'item')} to maintenance`);
+ parts.push(charges?`${plural(charges,'charge')} · ${money(damages)}`:'no charges · full deposit refunded');
+ $('roomInspectFootNote').innerHTML=parts.join(' · ')+(extra>0?` · <span class="warn-text">booking moves to Pending Damage Payment</span>`:'');
+ $('submitInspectionBtn').textContent=dmg.length||inspectFindings.length?'Submit inspection':'Submit — no issues found';
 }
 async function submitRoomInspection(){
  const roomNo=$('roomInspectForm').dataset.room;
@@ -1898,9 +1913,15 @@ async function submitRoomInspection(){
  if(!id)return warn('This room has no open checkout inspection.');
  const checklist=[...document.querySelectorAll('.ri-check')].map(c=>c.checked);
  const findings=inspectFindings.map(f=>({category:f.category,item:f.item.trim(),description:f.desc||'',qty:Math.max(1,Math.round(+f.qty)||1),cost:Math.max(0,Math.round(+f.cost)||0),photos:f.photos||0,remarks:f.remarks||''}));
- const n=findings.length;
- const ok=await act(()=>API.post(`/api/inspections/${encodeURIComponent(id)}/submit`,{checklist,findings,remarks:$('roomInspectRemarks').value.trim()}),
-   {button:$('submitInspectionBtn'),success:d=>n?`Inspection submitted — ${money(d.settlement.damages)} in damages recorded.`:`Inspection submitted — no issues found for Room ${roomNo}.`});
+ let damages=[];
+ if((document.querySelector('input[name=roomInspectDamage]:checked')||{}).value==='yes'){damages=collectDamages('checkout');if(!damages)return;}
+ const ok=await act(()=>API.post(`/api/inspections/${encodeURIComponent(id)}/submit`,{checklist,findings,damages,remarks:$('roomInspectRemarks').value.trim()}),
+   {button:$('submitInspectionBtn'),success:d=>{
+     const k=d.tickets||[],parts=[];
+     if(d.settlement.damages>0)parts.push(`${money(d.settlement.damages)} charged to the guest`);
+     if(k.length)parts.push(`sent to maintenance: ${k.map(x=>x.ticketNo).join(', ')}`);
+     return parts.length?`Room ${roomNo} inspected — ${parts.join('; ')}.`:`Inspection submitted — no issues found for Room ${roomNo}.`;
+   }});
  if(ok){closeBackdrop('roomInspectBackdrop');go('inspection');}
  else updateDepositSettlement();
 }
@@ -3237,6 +3258,9 @@ function wire(){
  document.querySelectorAll('input[name=submitDamage]').forEach(r=>r.onchange=()=>setDamageMode());
  $('damageAddBtn').onclick=()=>{addDamageRow('submit');const rowsEl=$('damageItems').children;rowsEl[rowsEl.length-1].querySelector('.dmg-item').focus();};
  $('inspectDamageAddBtn').onclick=()=>{addDamageRow('inspect');const rowsEl=$('inspectDamageItems').children;rowsEl[rowsEl.length-1].querySelector('.dmg-item').focus();};
+ $('roomInspectDamageAddBtn').onclick=()=>{addDamageRow('checkout');const rowsEl=$('roomInspectDamageItems').children;rowsEl[rowsEl.length-1].querySelector('.dmg-item').focus();updateDepositSettlement();};
+ document.querySelectorAll('input[name=roomInspectDamage]').forEach(r=>r.onchange=()=>{$('roomInspectDamageReporter').hidden=!syncDamageChoice('checkout');updateDepositSettlement();});
+ $('roomInspectDamageItems').addEventListener('input',e=>{if(e.target.classList.contains('dmg-charge'))updateDepositSettlement();});
  $('assessForm').onsubmit=async e=>{
    e.preventDefault();
    const id=$('assessTicketId').value;const t=tickets.find(x=>x.id===id);if(!t)return;

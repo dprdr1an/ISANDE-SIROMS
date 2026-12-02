@@ -33,7 +33,8 @@ const SOURCE_NOTE = {
   report: 'Issue reported to supervisor',
   supervisor: 'Ticket created by the housekeeping supervisor',
   cleaning: 'Reported during cleaning',
-  inspection: 'Found during the cleaning inspection'
+  inspection: 'Found during the cleaning inspection',
+  checkout: 'Found during the checkout inspection'
 };
 
 /**
@@ -44,7 +45,7 @@ const SOURCE_NOTE = {
  *   task    the cleaning task the issue was found during, if any
  * Returns { ticket, created }.
  */
-async function createTicket(user, b, { source, key, task = null, room = null }, s) {
+async function createTicket(user, b, { source, key, task = null, room = null, incident = null }, s) {
   if (key) {
     const dup = await MaintenanceTicket.findOne({ clientRequestId: key }, null, opt(s));
     if (dup) return { ticket: dup, created: false };
@@ -58,14 +59,15 @@ async function createTicket(user, b, { source, key, task = null, room = null }, 
     const open = await MaintenanceTicket.findOne({ task: task._id, item: rx, stage: { $ne: 'resolved' } }, null, opt(s));
     if (open) return { ticket: open, created: false };
   }
-  const what = task && SOURCE_NOTE[source] && ['cleaning', 'inspection'].includes(source) ? `${SOURCE_NOTE[source]} (${task.type}, Room ${room.number})` : SOURCE_NOTE[source];
+  const what = source === 'checkout' ? `${SOURCE_NOTE.checkout} (Room ${room.number}${incident ? `, guest charge ${incident.incidentId}` : ''})`
+    : task && ['cleaning', 'inspection'].includes(source) ? `${SOURCE_NOTE[source]} (${task.type}, Room ${room.number})` : SOURCE_NOTE[source];
   const notes = b.notes ? b.notes.trim() : '';
   try {
     const [t] = await MaintenanceTicket.create([{
       ticketNo: await REFS.ticket(s), clientRequestId: key || undefined,
       room: room._id, roomNumber: room.number, category: b.category,
       issue: issueTitle(b), description: b.description, item: b.item || '', notes,
-      suggestedPriority: b.priority || null, source, task: task ? task._id : null,
+      suggestedPriority: b.priority || null, source, task: task ? task._id : null, incident: incident ? incident._id : null,
       reportedBy: user._id, reportedByName: user.name, reportedAt: new Date(),
       history: [entry(user, what)]
     }], opt(s));
