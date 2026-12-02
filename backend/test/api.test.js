@@ -317,6 +317,188 @@ test('E. maintenance: report → assess → repair → resolve', async () => {
   assert.equal((await mt.post(`/api/maintenance/${id}/updates`, { status: 'Testing', availability: 'Keep room offline', eta: '2030-01-01T15:00', notes: 'again' })).status, 409);
 });
 
+/* ---------------- TEST M: maintenance reporting & attribution ---------------- */
+test('M. maintenance reporting: three ways in, one work order, reporter from the session', async t => {
+  const s0 = await state(sup);
+  const ana = s0.meta.housekeepers.find(h => h.name === 'Ana Cruz');
+  const joy = s0.meta.housekeepers.find(h => h.name === 'Joy Ramos');
+  const carlo = s0.meta.technicians.find(x => x.name === 'Carlo Diaz');
+  const ticketsFor = async filter => M.MaintenanceTicket.countDocuments(filter);
+
+  await t.test('historical seeded tickets keep their original reporters', async () => {
+    const by = Object.fromEntries((await state(sup)).tickets.map(x => [x.ticketNo, x.reportedBy]));
+    assert.deepEqual([by['WO-1001'], by['WO-1002'], by['WO-1003'], by['WO-1004'], by['WO-1005']], ['Ana Cruz', 'Ana Cruz', 'Joy Ramos', 'Mika Ong', 'Ana Cruz']);
+  });
+
+  await t.test('only housekeepers and the supervisor can create tickets', async () => {
+    const body = { roomNumber: '103', category: 'Electrical', description: 'Socket sparks when used.' };
+    for (const c of [fd, mt, mgr]) assert.equal((await c.post('/api/maintenance', body)).status, 403);
+  });
+
+  await t.test('supervisor creates a ticket; reporter is the supervisor even if the body claims otherwise', async () => {
+    const r = await sup.post('/api/maintenance', { roomNumber: '103', category: 'Electrical', item: 'Wall socket', description: 'Wall socket sparks when a plug is inserted.', notes: 'Found during room inspection', priority: 'High', clientRequestId: 'sup-ticket-0001', reportedBy: ana.id, reportedByName: 'Ana Cruz', reportedById: ana.id });
+    assert.equal(r.status, 201, JSON.stringify(r.body));
+    assert.equal(r.data.reportedBy, 'Liza Mendoza'); assert.equal(r.data.source, 'supervisor'); assert.equal(r.data.stage, 'assessment');
+    assert.equal(r.data.item, 'Wall socket'); assert.equal(r.data.suggestedPriority, 'High'); assert.equal(r.data.priority, null);
+    const doc = await M.MaintenanceTicket.findById(r.data.id);
+    const liza = await M.User.findOne({ staffId: '3344' });
+    assert.equal(String(doc.reportedBy), String(liza._id));
+    const again = await sup.post('/api/maintenance', { roomNumber: '103', category: 'Electrical', item: 'Wall socket', description: 'Wall socket sparks when a plug is inserted.', clientRequestId: 'sup-ticket-0001' });
+    assert.equal(again.data.id, r.data.id, 'retry returns the same ticket');
+    assert.ok((await sup.get('/api/maintenance')).data.some(x => x.id === r.data.id), 'supervisor sees it');
+    assert.ok(!(await mt.get('/api/maintenance')).data.some(x => x.id === r.data.id), 'not forwarded yet');
+    assert.equal((await sup.post(`/api/maintenance/${r.data.id}/updates`, { status: 'Repair in progress', availability: 'Keep room offline', eta: '2030-01-01T10:00', notes: 'x' })).status, 403, 'supervisor cannot do technician updates');
+    const as = await sup.post(`/api/maintenance/${r.data.id}/assess`, { priority: 'High', impact: 'Room can stay in use', technicianId: carlo.id });
+    assert.equal(as.status, 200); assert.equal(as.data.reportedBy, 'Liza Mendoza', 'assessment keeps the reporter');
+    const seen = (await mt.get('/api/maintenance')).data.find(x => x.id === r.data.id);
+    assert.ok(seen); assert.equal(seen.reportedBy, 'Liza Mendoza');
+  });
+
+  await t.test('housekeeper reports directly; cannot open or manage the maintenance module', async () => {
+    const r = await hk.post('/api/maintenance', { roomNumber: '103', category: 'Furniture / Fixture', item: 'Wardrobe door', description: 'Wardrobe door hinge is loose.', clientRequestId: 'hk-ticket-0001', reportedByName: 'Liza Mendoza' });
+    assert.equal(r.status, 201); assert.equal(r.data.reportedBy, 'Ana Cruz'); assert.equal(r.data.source, 'report');
+    assert.equal((await hk.get('/api/maintenance')).status, 403);
+    assert.equal((await hk.get(`/api/maintenance/${r.data.id}`)).status, 403);
+    assert.equal((await hk.post(`/api/maintenance/${r.data.id}/assess`, { priority: 'Low', impact: 'Room can stay in use', technicianId: carlo.id })).status, 403);
+    assert.equal((await hk.post(`/api/maintenance/${r.data.id}/updates`, { status: 'Accepted', availability: 'Keep room offline', eta: '2030-01-01T10:00', notes: 'x' })).status, 403);
+  });
+
+  await t.test('submitting a room with no damage creates no ticket', async () => {
+    const task = (await state(hk)).tasks.find(x => x.room === '204' && x.status === 'In Progress');
+    const before = await ticketsFor({});
+    const bad = await hk.post(`/api/housekeeping/tasks/${task.id}/submit`, { damages: [{ category: 'Plumbing', description: 'Leaking pipe under sink.' }] });
+    assert.equal(bad.status, 400, 'a damage item needs the item name');
+    assert.equal((await M.HousekeepingTask.findById(task.id)).status, 'In Progress', 'a rejected report leaves the task unchanged');
+    const ok = await hk.post(`/api/housekeeping/tasks/${task.id}/submit`, {});
+    assert.equal(ok.status, 200); assert.equal(ok.data.status, 'Ready for Inspection'); assert.deepEqual(ok.data.tickets, []);
+    assert.equal(await ticketsFor({}), before);
+    assert.equal(await ticketsFor({ task: task.id }), 0);
+    // WO-1002 (Room 204) is still awaiting assessment, so approval must wait for it.
+    const ap = await sup.post(`/api/housekeeping/tasks/${task.id}/review`, { decision: 'approve', checklist: [true, true, true, true, true] });
+    assert.equal(ap.status, 409); assert.equal(ap.error.code, 'ASSESSMENT_PENDING');
+  });
+
+  let faucetId;
+  await t.test('damage reported on submit creates one linked ticket per item, without duplicates', async () => {
+    const task = (await state(hk)).tasks.find(x => x.room === '301' && x.status === 'Assigned');
+    assert.equal((await hk.post(`/api/housekeeping/tasks/${task.id}/start`)).status, 200);
+    const damages = [{ item: 'Bathroom faucet', category: 'Plumbing', description: 'Loose bathroom faucet requiring maintenance assessment.', priority: 'Medium', notes: 'Drips when closed', reportedBy: joy.id }];
+    assert.equal((await hk2.post(`/api/housekeeping/tasks/${task.id}/submit`, { damages })).status, 403, 'only the assigned housekeeper');
+    const sub = await hk.post(`/api/housekeeping/tasks/${task.id}/submit`, { damages });
+    assert.equal(sub.status, 200, JSON.stringify(sub.body));
+    assert.equal(sub.data.status, 'Ready for Inspection'); assert.equal(sub.data.tickets.length, 1);
+    const tk = sub.data.tickets[0]; faucetId = tk.id;
+    assert.equal(tk.room, '301'); assert.equal(tk.taskId, task.id); assert.equal(tk.source, 'cleaning');
+    assert.equal(tk.reportedBy, 'Ana Cruz'); assert.equal(tk.reportedById, ana.id); assert.equal(tk.item, 'Bathroom faucet'); assert.equal(tk.stage, 'assessment');
+    const retry = await hk.post(`/api/housekeeping/tasks/${task.id}/submit`, { damages });
+    assert.equal(retry.status, 409); assert.equal(await ticketsFor({ task: task.id }), 1, 'retry does not create another ticket');
+    // the supervisor sees it; maintenance does not until it is assessed; approval waits
+    assert.ok((await sup.get('/api/maintenance')).data.some(x => x.id === faucetId));
+    assert.ok(!(await mt.get('/api/maintenance')).data.some(x => x.id === faucetId));
+    const ap = await sup.post(`/api/housekeeping/tasks/${task.id}/review`, { decision: 'approve', checklist: [true, true, true, true, true] });
+    assert.equal(ap.status, 409); assert.equal(ap.error.code, 'ASSESSMENT_PENDING');
+    assert.notEqual((await room(fd, '301')).status, 'available');
+    // returned for recleaning, then re-submitted: the same item is not reported twice, a new item is
+    assert.equal((await sup.post(`/api/housekeeping/tasks/${task.id}/review`, { decision: 'reclean', note: 'Mirror streaks' })).status, 200);
+    const again = await hk.post(`/api/housekeeping/tasks/${task.id}/submit`, { damages: [
+      { item: 'bathroom FAUCET', category: 'Plumbing', description: 'Still loose after cleaning.' },
+      { item: 'Bedside lamp', category: 'Electrical', description: 'Bedside lamp does not switch on.' }
+    ] });
+    assert.equal(again.status, 200, JSON.stringify(again.body));
+    assert.equal(again.data.tickets[0].id, faucetId, 'existing open ticket reused');
+    assert.equal(await ticketsFor({ task: task.id }), 2);
+    const lamp = again.data.tickets[1];
+    // supervisor assesses both, then approval goes through
+    assert.equal((await sup.post(`/api/maintenance/${faucetId}/assess`, { priority: 'Medium', impact: 'Room must be taken offline', technicianId: carlo.id })).status, 200);
+    assert.equal((await sup.post(`/api/maintenance/${lamp.id}/assess`, { priority: 'Low', impact: 'Room can stay in use', technicianId: carlo.id })).status, 200);
+    const ok = await sup.post(`/api/housekeeping/tasks/${task.id}/review`, { decision: 'approve', checklist: [true, true, true, true, true] });
+    assert.equal(ok.status, 200); assert.equal(ok.data.roomStatus, null, 'room held for maintenance is not made available');
+    assert.equal((await room(fd, '301')).status, 'maintenance');
+  });
+
+  await t.test('maintenance processes the same ticket; every role sees the same status and reporter', async () => {
+    const seenByMt = (await mt.get('/api/maintenance')).data.find(x => x.id === faucetId);
+    assert.ok(seenByMt); assert.equal(seenByMt.reportedBy, 'Ana Cruz'); assert.equal(seenByMt.room, '301');
+    const up = await mt.post(`/api/maintenance/${faucetId}/updates`, { status: 'Repair in progress', availability: 'Keep room offline', eta: '2030-01-01T10:00', notes: 'Tightening the faucet base' });
+    assert.equal(up.status, 200);
+    for (const c of [sup, mgr, mt]) {
+      const x = (await state(c)).tickets.find(k => k.id === faucetId);
+      assert.equal(x.status, 'Repair in progress'); assert.equal(x.reportedBy, 'Ana Cruz');
+    }
+    const res = await mt.post(`/api/maintenance/${faucetId}/updates`, { status: 'Resolved', availability: 'Return to available', eta: '2030-01-01T10:00', notes: 'Faucet re-seated and tested' });
+    assert.equal(res.status, 200); assert.equal(res.data.stage, 'resolved'); assert.equal(res.data.reportedBy, 'Ana Cruz');
+    assert.equal(res.data.history[0].who, 'Ana Cruz', 'original report stays first in the history');
+    assert.equal((await room(fd, '301')).status, 'available');
+  });
+
+  await t.test('if a ticket cannot be created, the task is not submitted; a retry is safe', async () => {
+    const task = (await state(hk2)).tasks.find(x => x.room === '102' && x.status === 'Assigned');
+    assert.equal((await hk2.post(`/api/housekeeping/tasks/${task.id}/start`)).status, 200);
+    // Force the next work order number to clash so creating the ticket fails mid-request.
+    const ctr = await M.Counter.findById('ticket');
+    const next = `WO-${Math.max(1006, (ctr ? ctr.seq : 0) + 1)}`;
+    const rm = await M.Room.findOne({ number: '102' });
+    const blocker = await M.MaintenanceTicket.create({ ticketNo: next, room: rm._id, roomNumber: '102', category: 'Other', issue: 'Blocker', stage: 'resolved', status: 'Resolved' });
+    const damages = [{ item: 'Desk lamp', category: 'Electrical', description: 'Desk lamp flickers constantly.' }];
+    const fail = await hk2.post(`/api/housekeeping/tasks/${task.id}/submit`, { damages });
+    assert.ok(fail.status >= 400, `expected an error, got ${fail.status}`);
+    assert.equal((await M.HousekeepingTask.findById(task.id)).status, 'In Progress', 'task not marked Ready for Inspection');
+    assert.equal(await ticketsFor({ task: task.id }), 0, 'no partial ticket');
+    await M.MaintenanceTicket.deleteOne({ _id: blocker._id });
+    const ok = await hk2.post(`/api/housekeeping/tasks/${task.id}/submit`, { damages });
+    assert.equal(ok.status, 200, JSON.stringify(ok.body)); assert.equal(ok.data.tickets.length, 1);
+    assert.equal(ok.data.tickets[0].reportedBy, 'Joy Ramos');
+    assert.equal(await ticketsFor({ task: task.id }), 1);
+  });
+
+  await t.test('a ticket with no recorded reporter shows "Unknown", not a guessed name', async () => {
+    const rm = await M.Room.findOne({ number: '103' });
+    const legacy = await M.MaintenanceTicket.create({ ticketNo: 'WO-LEGACY-1', room: rm._id, roomNumber: '103', category: 'Other', issue: 'Legacy ticket', status: 'Awaiting assessment', stage: 'assessment' });
+    const x = (await sup.get(`/api/maintenance/${legacy._id}`)).data;
+    assert.equal(x.reportedBy, 'Unknown');
+    await M.MaintenanceTicket.deleteOne({ _id: legacy._id });
+  });
+});
+
+/* ---------------- TEST N: role permissions & session switching ---------------- */
+test('N. role permissions match the page map; switching accounts does not leak', async t => {
+  await t.test('page APIs answer only the roles that have the page', async () => {
+    const roles = { frontdesk: fd, housekeeper: hk, supervisor: sup, maintenance: mt, manager: mgr };
+    const routes = [
+      ['/api/reservations', ['frontdesk', 'manager']],
+      ['/api/housekeeping/tasks', ['housekeeper', 'supervisor', 'manager']],
+      ['/api/maintenance', ['supervisor', 'maintenance', 'manager']],
+      ['/api/inspections', ['frontdesk', 'housekeeper', 'supervisor', 'manager']],
+      ['/api/incidents', ['frontdesk', 'supervisor', 'manager']],
+      ['/api/guest-requests', ['frontdesk', 'housekeeper', 'supervisor', 'manager']],
+      ['/api/inventory', ['housekeeper', 'supervisor', 'manager']],
+      ['/api/transactions', ['frontdesk', 'manager']],
+      ['/api/reports/summary?days=7', ['manager']]
+    ];
+    for (const [path, allowed] of routes) {
+      for (const [role, c] of Object.entries(roles)) {
+        const st = (await c.get(path)).status;
+        assert.equal(st, allowed.includes(role) ? 200 : 403, `${role} ${path} → ${st}`);
+      }
+    }
+    const meta = (await state(mgr)).meta.permissions;
+    assert.deepEqual(meta.housekeeper.includes('maintenance'), false, 'housekeepers have no Maintenance page');
+    assert.ok(meta.supervisor.includes('maintenance'));
+  });
+  await t.test('logging out and in as another role gives that role only', async () => {
+    const c = client();
+    await c.login('2211');
+    assert.equal((await c.get('/api/auth/me')).data.user.role, 'housekeeper');
+    assert.equal((await c.post('/api/auth/logout')).status, 200);
+    assert.equal((await c.get('/api/state')).status, 401);
+    await c.login('5566');
+    const me = (await c.get('/api/state')).data.me;
+    assert.equal(me.role, 'manager'); assert.equal(me.name, 'Marco Santos');
+    assert.equal((await c.get('/api/reports/summary?days=30')).status, 200);
+    assert.equal((await c.post('/api/maintenance', { roomNumber: '103', category: 'Other', description: 'Should be refused.' })).status, 403, 'no housekeeper rights carried over');
+  });
+});
+
 /* ---------------- TEST F: lost & found ---------------- */
 test('F. lost & found: log, claim, verified release (front desk only)', async () => {
   const c = await mt.post('/api/lost-and-found', { item: 'Silver ring', category: 'Jewelry / Accessories', location: 'Room 306', condition: 'Good condition', description: 'Thin silver band', foundAt: '2026-01-01T10:00', clientRequestId: 'lf-test-0001' });

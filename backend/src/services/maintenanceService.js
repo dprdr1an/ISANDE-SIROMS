@@ -1,8 +1,10 @@
 'use strict';
 /**
- * Work orders: housekeeper reports → supervisor assesses priority & room
- * impact and forwards to a technician → technician updates until Resolved.
- * Maintenance staff never see tickets still awaiting assessment.
+ * Work orders: a housekeeper (directly, or while submitting a cleaning task)
+ * or the housekeeping supervisor reports an issue → the supervisor assesses
+ * priority & room impact and forwards it to a technician → the technician
+ * updates it until Resolved. Maintenance staff never see tickets still
+ * awaiting assessment.
  */
 const { MaintenanceTicket, Room, User, HousekeepingTask } = require('../models');
 const { TICKET_ACTIVE } = require('../config/business');
@@ -21,23 +23,71 @@ async function get(user, id) {
 }
 const entry = (user, what) => ({ at: new Date(), ...actor(user), what });
 
-async function report(user, b) {
-  if (b.clientRequestId) {
-    const dup = await MaintenanceTicket.findOne({ clientRequestId: b.clientRequestId });
-    if (dup) return dup;
+/** Short title shown in lists: the damaged item if given, else the first sentence. */
+function issueTitle(b) {
+  const first = (b.description.split('.')[0] || '').trim().slice(0, 60) || b.description.slice(0, 60);
+  if (!b.item) return first;
+  return `${b.item}: ${first}`.slice(0, 120);
+}
+const SOURCE_NOTE = {
+  report: 'Issue reported to supervisor',
+  supervisor: 'Ticket created by the housekeeping supervisor',
+  cleaning: 'Reported during cleaning'
+};
+
+/**
+ * The single place that creates work orders. The reporter is always the
+ * signed-in user (`user`), never a value from the request body.
+ *   source  'report' (housekeeper), 'supervisor', or 'cleaning' (submitted with a cleaning task)
+ *   key     idempotency key stored in clientRequestId; a retry with the same key returns the same ticket
+ *   task    the cleaning task the issue was found during, if any
+ * Returns { ticket, created }.
+ */
+async function createTicket(user, b, { source, key, task = null, room = null }, s) {
+  if (key) {
+    const dup = await MaintenanceTicket.findOne({ clientRequestId: key }, null, opt(s));
+    if (dup) return { ticket: dup, created: false };
   }
+  room = room || await Room.findOne({ number: b.roomNumber }, null, opt(s));
+  if (!room) throw notFound('Room');
+  // The same item already reported for this cleaning task and still open:
+  // reuse it instead of opening a second ticket (e.g. re-submission after recleaning).
+  if (task && b.item) {
+    const rx = new RegExp(`^${b.item.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i');
+    const open = await MaintenanceTicket.findOne({ task: task._id, item: rx, stage: { $ne: 'resolved' } }, null, opt(s));
+    if (open) return { ticket: open, created: false };
+  }
+  const what = source === 'cleaning' && task ? `${SOURCE_NOTE.cleaning} (${task.type}, Room ${room.number})` : SOURCE_NOTE[source];
+  const notes = b.notes ? b.notes.trim() : '';
+  try {
+    const [t] = await MaintenanceTicket.create([{
+      ticketNo: await REFS.ticket(s), clientRequestId: key || undefined,
+      room: room._id, roomNumber: room.number, category: b.category,
+      issue: issueTitle(b), description: b.description, item: b.item || '', notes,
+      suggestedPriority: b.priority || null, source, task: task ? task._id : null,
+      reportedBy: user._id, reportedByName: user.name, reportedAt: new Date(),
+      history: [entry(user, what)]
+    }], opt(s));
+    if (user.role !== 'supervisor')
+      await notify(['supervisor'], 'Room issue awaiting assessment', `Room ${room.number} · ${t.issue} — reported by ${user.name}`, s);
+    return { ticket: t, created: true };
+  } catch (e) {
+    // Two identical requests raced past the lookup above: return the one that won.
+    if (e && e.code === 11000 && key) {
+      const again = await MaintenanceTicket.findOne({ clientRequestId: key }, null, opt(s));
+      if (again) return { ticket: again, created: false };
+    }
+    throw e;
+  }
+}
+
+/** Housekeeper or supervisor reports an issue directly (not tied to a cleaning task). */
+async function report(user, b) {
+  const source = user.role === 'supervisor' ? 'supervisor' : 'report';
   const room = await Room.findOne({ number: b.roomNumber });
   if (!room) throw notFound('Room');
-  return runWorkflow(async s => {
-    const [t] = await MaintenanceTicket.create([{
-      ticketNo: await REFS.ticket(s), clientRequestId: b.clientRequestId,
-      room: room._id, roomNumber: room.number, category: b.category,
-      issue: b.description.split('.')[0].slice(0, 60).trim() || b.description.slice(0, 60), description: b.description,
-      reportedBy: user._id, reportedByName: user.name, history: [entry(user, 'Issue reported to supervisor')]
-    }], opt(s));
-    await notify(['supervisor'], 'Room issue awaiting assessment', `Room ${room.number} · ${b.category}`, s);
-    return t;
-  });
+  const out = await runWorkflow(s => createTicket(user, b, { source, key: b.clientRequestId, room }, s));
+  return out.ticket;
 }
 
 async function assess(user, id, b) {
@@ -92,4 +142,4 @@ async function update(user, id, b) {
   });
 }
 
-module.exports = { list, get, report, assess, update, TICKET_ACTIVE };
+module.exports = { list, get, report, createTicket, assess, update, TICKET_ACTIVE };

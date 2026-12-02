@@ -99,7 +99,13 @@ r.patch('/housekeeping/tasks/:id/assign', allow('supervisor'), validate(idParam,
   assigneeId: objectId, type: z.enum(B.TASK_TYPES).optional(), priority: z.enum(B.TASK_PRIORITIES).optional(), note: text(500).optional()
 })), wrap(async (req, res) => send(res, vmTask(await housekeeping.reassign(req.user, req.params.id, req.body)))));
 r.post('/housekeeping/tasks/:id/start', allow('housekeeper'), validate(idParam, 'params'), wrap(async (req, res) => send(res, vmTask(await housekeeping.start(req.user, req.params.id)))));
-r.post('/housekeeping/tasks/:id/submit', allow('housekeeper'), validate(idParam, 'params'), wrap(async (req, res) => send(res, vmTask(await housekeeping.submit(req.user, req.params.id)))));
+// Optional damage report: each item becomes a work order reported by the signed-in housekeeper.
+const damageItem = z.object({
+  item: text(80, 2), category: z.enum(B.TICKET_CATEGORIES), description: text(1000, 5),
+  priority: z.enum(B.TICKET_PRIORITIES).optional(), notes: text(500).optional()
+});
+r.post('/housekeeping/tasks/:id/submit', allow('housekeeper'), validate(idParam, 'params'), validate(z.object({ damages: z.array(damageItem).max(5).default([]) })),
+  wrap(async (req, res) => { const out = await housekeeping.submit(req.user, req.params.id, req.body); send(res, { ...vmTask(out.task), tickets: out.tickets.map(vmTicket) }); }));
 r.post('/housekeeping/tasks/:id/review', allow('supervisor'), validate(idParam, 'params'), validate(z.object({
   decision: z.enum(['approve', 'reclean']), checklist: z.array(z.boolean()).max(20).default([]), note: text(500).optional()
 })), wrap(async (req, res) => { const out = await housekeeping.review(req.user, req.params.id, req.body); send(res, { task: vmTask(out.task), roomStatus: out.roomStatus }); }));
@@ -134,7 +140,12 @@ r.patch('/incidents/:key/status', allow('frontdesk', 'manager'), validate(z.obje
 const MT = allowPage('maintenance');
 r.get('/maintenance', MT, wrap(async (req, res) => send(res, (await maintenance.list(req.user)).map(vmTicket))));
 r.get('/maintenance/:id', MT, validate(idParam, 'params'), wrap(async (req, res) => send(res, vmTicket(await maintenance.get(req.user, req.params.id)))));
-r.post('/maintenance', allow('housekeeper'), validate(z.object({ roomNumber, category: z.enum(B.TICKET_CATEGORIES), description: text(1000, 5), clientRequestId })),
+// Housekeepers and the housekeeping supervisor can report issues. The reporter is
+// always the signed-in user; any reporter fields in the body are dropped by zod.
+r.post('/maintenance', allow('housekeeper', 'supervisor'), validate(z.object({
+  roomNumber, category: z.enum(B.TICKET_CATEGORIES), description: text(1000, 5),
+  item: text(80).optional(), notes: text(500).optional(), priority: z.enum(B.TICKET_PRIORITIES).optional(), clientRequestId
+})),
   wrap(async (req, res) => send(res, vmTicket(await maintenance.report(req.user, req.body)), 201)));
 r.post('/maintenance/:id/assess', allow('supervisor'), validate(idParam, 'params'), validate(z.object({
   priority: z.enum(B.TICKET_PRIORITIES), impact: z.enum(B.TICKET_IMPACTS), technicianId: objectId, note: text(500).optional()

@@ -175,6 +175,16 @@ const unassignedTasks=()=>tasks.filter(t=>t.staff==='Unassigned'&&t.status!=='Co
 const readyForInspection=()=>tasks.filter(t=>t.status==='Ready for Inspection');
 const openTaskFor=n=>tasks.find(t=>t.room===n&&t.status!=='Completed'&&t.kind!=='inspection');
 const openTicketFor=n=>tickets.find(t=>t.room===n&&t.stage!=='resolved');
+const openTicketsForRoom=n=>tickets.filter(t=>t.room===n&&t.stage!=='resolved');
+const ticketLine=t=>`<strong>${esc(t.ticketNo||'Work order')}</strong> · ${esc(t.issue)} (${t.stage==='assessment'?'awaiting assessment':esc(t.status)})`;
+// How a work order entered the system (shown on the work order and to the supervisor).
+function ticketSource(t){
+ if(t.source==='cleaning'){const k=tasks.find(x=>x.id===t.taskId);return `Reported while cleaning${k?` (${esc(k.type)})`:''}`;}
+ if(t.source==='supervisor')return 'Created by the housekeeping supervisor';
+ return 'Reported directly';
+}
+// The signed-in user is always the reporter; the form only shows who that is.
+const reporterLine=()=>`${icon('user','xs')} Reported by <strong>${esc(currentUser.name)}</strong>${currentUser.label?` (${esc(currentUser.label)})`:''}. This is taken from your sign-in and can't be changed.`;
 const can=page=>!!currentUser&&permissions[currentUser.role].includes(page);
 const isRole=(...r)=>!!currentUser&&r.includes(currentUser.role);
 const firstName=n=>String(n||'').split(' ')[0];
@@ -636,7 +646,7 @@ function hkDash(){
  const returned=mine.filter(t=>t.status==='In Progress'&&t.inspection&&t.inspection.result!=='Approved');
  const insp=roomsPendingInspection();
  const summary=open.length?`You have ${plural(by('Assigned').length+by('In Progress').length,'room')} to clean${by('Ready for Inspection').length?` and ${by('Ready for Inspection').length} waiting for inspection`:''}.`:'All your rooms are done for now.';
- const head=dashHead(summary,`<button class="btn btn-secondary" data-report-room="" type="button">${icon('flag','sm')}Report room issue</button>`);
+ const head=dashHead(summary,`<button class="btn btn-secondary" data-report-room="" type="button">${icon('flag','sm')}Report maintenance issue</button>`);
  let hero='';
  if(next){
    const startNow=next.status==='Assigned';
@@ -659,8 +669,12 @@ function hkDash(){
    +`<div class="callout info mt-4">${icon('info','sm')}<span>Rooms only become available once your supervisor approves the inspection.</span></div>`,'',{icon:'trend'});
  const checks=card('What the supervisor checks','Use this as your cleaning checklist',
    `<ul class="checks-ref" style="list-style:none;margin:0;padding:0;display:grid;gap:8px">${INSPECT_CHECKS.map(c=>`<li style="display:flex;gap:8px;align-items:center;font-size:var(--fs-sm);color:var(--text-2)">${icon('check-circle','sm')}${c}</li>`).join('')}</ul>`,'',{icon:'clipboard'});
+ const myReports=tickets.filter(t=>t.reportedById===currentUser.id).sort((a,b)=>(b.reportedAt||'').localeCompare(a.reportedAt||'')).slice(0,6);
+ const reportsCard=card('My reported issues','Maintenance issues you reported and where they are now',
+   myReports.length?listOf(myReports.map(t=>listItem({lead:t.room,leadTone:t.stage==='resolved'?'':'warning',title:esc(t.issue),sub:`${esc(t.ticketNo||'')} · ${fmtDT(t.reportedAt)}`,meta:chip(t.stage==='assessment'?'With supervisor':t.status,ticketTone(t),{dot:true})}))):empty('You have not reported any issues.','Use “Report maintenance issue”, or report damage when you submit a room.',{compact:true}),
+   '',{flush:myReports.length>0,icon:'tool',count:myReports.filter(t=>t.stage!=='resolved').length});
  const activity=card('Recent activity','Your latest task updates',feed(mine.filter(t=>t.startedAt).slice(-5).reverse().map(t=>({title:`Room ${t.room} · ${t.status}`,text:t.type,time:fmtTime(t.submittedAt||t.startedAt),tone:t.status==='Completed'?'ok':''}))),'',{icon:'history'});
- return head+hero+ret+pipe+`<div class="grid-main"><div class="stack">${inspCard}${myRooms}</div><div class="stack">${progress}${checks}${activity}</div></div>`;
+ return head+hero+ret+pipe+`<div class="grid-main"><div class="stack">${inspCard}${myRooms}</div><div class="stack">${progress}${reportsCard}${checks}${activity}</div></div>`;
 }
 
 /* ---- Supervisor ---- */
@@ -1121,7 +1135,8 @@ function openRoomDrawer(n){
  if(role==='supervisor'&&!s&&!task&&!inspTask&&['cleaning','available'].includes(r.status))foot.push(`<button class="btn btn-secondary" data-assign-room="${n}" type="button">${icon('plus','sm')}Assign task</button>`);
  if(role==='supervisor'&&task&&task.status!=='Completed')foot.push(`<button class="btn btn-secondary" data-reassign="${task.id}" type="button">${task.staff==='Unassigned'?'Assign housekeeper':'Reassign'}</button>`);
  if(role==='housekeeper'&&task&&task.staff===currentUser.name&&['Assigned','In Progress'].includes(task.status))foot.push(`<button class="btn btn-primary" data-task-advance="${task.id}" type="button">${task.status==='Assigned'?'Start cleaning':'Submit for inspection'}</button>`);
- if(role==='housekeeper')foot.push(`<button class="btn btn-secondary" data-report-room="${n}" type="button">${icon('flag','sm')}Report issue</button>`);
+ if(role==='housekeeper')foot.push(`<button class="btn btn-secondary" data-report-room="${n}" type="button">${icon('flag','sm')}Report maintenance issue</button>`);
+ if(role==='supervisor')foot.push(`<button class="btn btn-secondary" data-report-room="${n}" type="button">${icon('tool','sm')}Create maintenance ticket</button>`);
  if(tk&&can('maintenance'))foot.push(`<button class="btn btn-secondary" data-open-ticket="${tk.id}" type="button">View work order</button>`);
  openDrawer({eyebrow:`Floor ${r.floor} · ${r.type}`,title:`Room ${n}`,meta:roomChip(r.status)+roomFlags(r),body,foot:foot.join('')});
 }
@@ -1518,7 +1533,7 @@ function myTaskRow(t){
    <div style="min-width:0"><div class="task-top" style="justify-content:flex-start;flex-wrap:wrap"><strong>${esc(t.type)}</strong>${taskChip(t.status)}${/high|urgent/i.test(t.priority)?prioTag(t.priority):''}</div>
      <p class="task-note" style="margin-top:4px">${esc(t.note||'No special instructions.')}</p>
      ${t.status==='In Progress'&&t.inspection?taskFeedback(t):''}</div>
-   <div class="mt-actions">${taskActions(t,'btn-lg')}</div>
+   <div class="mt-actions">${taskActions(t,'btn-lg')}${t.status==='In Progress'&&currentUser.role==='housekeeper'?`<button class="btn btn-ghost btn-sm" data-report-room="${t.room}" type="button">${icon('flag','sm')}Report issue</button>`:''}</div>
    ${t.status==='In Progress'?`<details class="checks-ref"><summary>${icon('clipboard','sm')}What the supervisor will check</summary><ul>${INSPECT_CHECKS.map(c=>`<li>${icon('check','xs')}${c}</li>`).join('')}</ul></details>`:''}
  </div>`;
 }
@@ -1558,9 +1573,80 @@ async function advanceTask(id,btn){
  const t=tasks.find(x=>x.id===id);if(!t)return;
  const step=t.status==='Assigned'?'start':t.status==='In Progress'?'submit':null;
  if(!step)return;
+ if(step==='submit')return openSubmitTask(id);
  const ok=await act(()=>API.post(`/api/housekeeping/tasks/${encodeURIComponent(id)}/${step}`),
    {button:btn,success:step==='start'?`Room ${t.room} marked as currently cleaning.`:`Room ${t.room} submitted for inspection.`});
  if(ok)closeDrawer();
+}
+// Housekeeper: submit a cleaning task for inspection. If something is damaged or
+// broken, each item becomes a maintenance work order in the same request; the
+// room comes from the task and the reporter from the session.
+const DAMAGE_CATS=['Plumbing','Air-conditioning','Electrical','Furniture / Fixture','Appliance','Other'];
+function addDamageRow(){
+ const box=$('damageItems');if(box.children.length>=5)return;
+ const el=document.createElement('div');el.className='damage-item';
+ el.innerHTML=`<div class="damage-item-head"><span class="dmg-n"></span><button type="button" class="btn btn-ghost btn-sm dmg-remove">${icon('x','sm')}Remove</button></div>
+   <div class="form-grid">
+     <label>Damaged item or equipment<input class="dmg-item" maxlength="80" placeholder="e.g. Bathroom faucet" autocomplete="off"></label>
+     <label>Issue category<select class="dmg-cat">${DAMAGE_CATS.map(c=>`<option>${c}</option>`).join('')}</select></label>
+     <label class="full">What is wrong?<textarea class="dmg-desc" maxlength="1000" placeholder="e.g. Loose bathroom faucet requiring maintenance assessment."></textarea></label>
+     <label>Urgency <span class="field-hint">Your suggestion</span><select class="dmg-pr"><option value="">Let the supervisor decide</option><option>High</option><option>Medium</option><option>Low</option></select></label>
+     <label>Notes <span class="field-hint">Optional</span><input class="dmg-notes" maxlength="500" autocomplete="off"></label>
+   </div>`;
+ el.querySelector('.dmg-remove').onclick=()=>{el.remove();numberDamageRows();};
+ box.appendChild(el);numberDamageRows();
+}
+function numberDamageRows(){
+ const rowsEl=[...$('damageItems').children];
+ rowsEl.forEach((r,i)=>{r.querySelector('.dmg-n').textContent=`Item ${i+1}`;r.querySelector('.dmg-remove').hidden=rowsEl.length===1;});
+ $('damageAddBtn').hidden=$('damageItems').hidden||rowsEl.length>=5;
+}
+function setDamageMode(on){
+ document.querySelectorAll('input[name=submitDamage]').forEach(r=>r.closest('label').classList.toggle('is-on',r.checked));
+ $('damageItems').hidden=!on;
+ if(on&&!$('damageItems').children.length)addDamageRow();
+ numberDamageRows();
+ $('submitTaskBtn').innerHTML=`${icon('check','sm')}${on?'Submit and report to maintenance':'Submit for inspection'}`;
+ if(on)setTimeout(()=>{const f=$('damageItems').querySelector('.dmg-item');f&&f.focus();},40);
+}
+function openSubmitTask(id){
+ const t=tasks.find(x=>x.id===id);if(!t)return;
+ closeDrawer();
+ $('submitTaskId').value=id;
+ $('submitTaskTitle').textContent=`Submit Room ${t.room} for inspection`;
+ $('submitTaskDesc').textContent=`${t.type}. Your supervisor inspects the room next.`;
+ const open=openTicketsForRoom(t.room),box=$('submitTaskExisting');
+ if(open.length){box.innerHTML=`${icon('info','sm')}<div>Already reported for Room ${esc(t.room)}: ${open.map(ticketLine).join('; ')}. You don't need to report ${open.length>1?'these':'this'} again.</div>`;box.classList.remove('hidden');}
+ else{box.classList.add('hidden');box.innerHTML='';}
+ document.querySelector('input[name=submitDamage][value=no]').checked=true;
+ $('damageItems').innerHTML='';setDamageMode(false);
+ $('submitTaskReporter').innerHTML=reporterLine();
+ openBackdrop('submitTaskBackdrop');
+}
+async function submitTaskForInspection(e){
+ e.preventDefault();
+ const id=$('submitTaskId').value;const t=tasks.find(x=>x.id===id);if(!t)return;
+ const yes=(document.querySelector('input[name=submitDamage]:checked')||{}).value==='yes';
+ const damages=[];
+ if(yes){
+   for(const row of $('damageItems').querySelectorAll('.damage-item')){
+     const item=row.querySelector('.dmg-item').value.trim(),desc=row.querySelector('.dmg-desc').value.trim();
+     if(item.length<2){warn('Name the damaged item or equipment.');row.querySelector('.dmg-item').focus();return;}
+     if(desc.length<5){warn(`Describe what is wrong with the ${item.toLowerCase()} in a few words.`);row.querySelector('.dmg-desc').focus();return;}
+     const d={item,category:row.querySelector('.dmg-cat').value,description:desc};
+     const pr=row.querySelector('.dmg-pr').value,notes=row.querySelector('.dmg-notes').value.trim();
+     if(pr)d.priority=pr;if(notes)d.notes=notes;
+     damages.push(d);
+   }
+   if(!damages.length){warn('Add the damaged item, or choose “No, nothing to report”.');return;}
+ }
+ // On failure the form stays open with what was typed; sending it again is safe
+ // because the server keys each item to this task and submission.
+ const out=await act(()=>API.post(`/api/housekeeping/tasks/${encodeURIComponent(id)}/submit`,{damages}),{
+   button:$('submitTaskBtn'),
+   success:d=>{const k=d.tickets||[];return k.length?`Room ${t.room} submitted for inspection. Reported to maintenance: ${k.map(x=>x.ticketNo).join(', ')}.`:`Room ${t.room} submitted for inspection.`;}
+ });
+ if(out)closeBackdrop('submitTaskBackdrop');
 }
 // Supervisor cleaning inspection. Items start unticked so each one is a
 // deliberate check; approval stays blocked until every item passes.
@@ -1571,11 +1657,18 @@ function openInspect(id){
  $('inspectDesc').innerHTML=`${esc(t.type)} by <strong>${esc(t.staff)}</strong>${t.reworked?' · re-submitted after recleaning':''}. Tick each item as you verify it — approval needs every item to pass.`;
  $('inspectChecklist').innerHTML=INSPECT_CHECKS.map((c,i)=>`<label class="check-row"><input type="checkbox" class="inspect-check" data-c="${i}"> ${c}</label>`).join('');
  $('inspectNote').value='';
+ const pending=tickets.filter(x=>x.room===t.room&&x.stage==='assessment');
+ const note=$('inspectMaintNote');
+ if(pending.length){
+   note.innerHTML=`${icon('alert-circle','sm')}<div><strong>Maintenance issue not assessed yet.</strong> ${pending.map(ticketLine).join('; ')}. Assess it first so you decide whether the room must go offline; you can still return the room for recleaning.<div class="mt-4">${pending.map(x=>`<button class="btn btn-secondary btn-sm" type="button" data-assess-first="${x.id}">Assess ${esc(x.ticketNo||'issue')}</button>`).join(' ')}</div></div>`;
+   note.classList.remove('hidden');
+   note.querySelectorAll('[data-assess-first]').forEach(b=>b.onclick=()=>{closeBackdrop('inspectBackdrop');openAssess(b.dataset.assessFirst);});
+ }else{note.classList.add('hidden');note.innerHTML='';}
  const sync=()=>{
    const boxes=[...document.querySelectorAll('.inspect-check')],done=boxes.filter(b=>b.checked).length;
    $('inspectProgress').innerHTML=`<span>${done} of ${boxes.length} checked</span><div class="progress success"><span style="width:${done/boxes.length*100}%"></span></div>`;
-   $('inspectApprove').disabled=done<boxes.length;
-   $('inspectApprove').title=done<boxes.length?'Tick every item to approve':'';
+   $('inspectApprove').disabled=done<boxes.length||pending.length>0;
+   $('inspectApprove').title=pending.length?'Assess the reported maintenance issue first':done<boxes.length?'Tick every item to approve':'';
  };
  document.querySelectorAll('.inspect-check').forEach(b=>b.onchange=sync);sync();
  openBackdrop('inspectBackdrop');
@@ -1592,7 +1685,7 @@ async function finishInspection(approved){
    success:d=>approved?(d.roomStatus==='available'?`Room ${t.room} approved and now available.`:`Room ${t.room} approved. It stays ${ROOM_LABEL[d.roomStatus]||'unavailable'} until its guest or maintenance hold clears.`):`Room ${t.room} returned to ${t.staff} for recleaning.`
  });
  if(ok)closeBackdrop('inspectBackdrop');
- else{const all=[...document.querySelectorAll('.inspect-check')];$('inspectApprove').disabled=all.some(c=>!c.checked);}
+ else{const all=[...document.querySelectorAll('.inspect-check')];$('inspectApprove').disabled=all.some(c=>!c.checked)||tickets.some(x=>x.room===t.room&&x.stage==='assessment');}
 }
 function openAssignModal(taskId,roomNo){
  if(typeof taskId!=='string'||!taskId)taskId=null; // guard: never treat a click event as a task id
@@ -1792,9 +1885,25 @@ function showIncident(id){
 /* ============================================================
    MAINTENANCE
    ============================================================ */
+function issueExistingNote(n){
+ const open=openTicketsForRoom(n),box=$('issueExisting');
+ if(!open.length){box.classList.add('hidden');box.innerHTML='';return;}
+ box.innerHTML=`${icon('info','sm')}<div>Room ${esc(n)} already has ${plural(open.length,'open work order')}: ${open.map(ticketLine).join('; ')}. Report only a different problem.</div>`;
+ box.classList.remove('hidden');
+}
+// Housekeeper: "Report maintenance issue". Supervisor: "Create maintenance ticket".
+// Both create the same kind of work order through POST /api/maintenance.
 function openIssueModal(roomNo){
- $('issueRoom').innerHTML=rooms.map(r=>`<option${roomNo&&r.n===roomNo?' selected':''}>Room ${r.n}</option>`).join('');
- $('issueDescription').value='';clearValidation($('issueForm'));delete $('issueForm').dataset.rid;
+ const sup=currentUser.role==='supervisor';
+ $('issueTitle').textContent=sup?'Create maintenance ticket':'Report a maintenance issue';
+ $('issueDesc').textContent=sup?'The ticket is recorded under your name. Assess it next to set its priority and room impact and forward it to a technician.':'This goes to the housekeeping supervisor first. They assess the room impact before it reaches maintenance.';
+ $('issueSubmitBtn').textContent=sup?'Create ticket':'Send to supervisor';
+ $('issueRoom').innerHTML=rooms.map(r=>`<option value="${r.n}"${roomNo&&r.n===roomNo?' selected':''}>Room ${r.n}</option>`).join('');
+ ['issueDescription','issueItem','issueNotes'].forEach(id=>{$(id).value='';});$('issuePriority').value='';
+ clearValidation($('issueForm'));delete $('issueForm').dataset.rid;
+ $('issueReporter').innerHTML=reporterLine();
+ issueExistingNote($('issueRoom').value);
+ $('issueRoom').onchange=()=>issueExistingNote($('issueRoom').value);
  closeDrawer();
  openBackdrop('issueModalBackdrop');
 }
@@ -1803,9 +1912,10 @@ function openAssess(id){
  closeDrawer();
  $('assessTicketId').value=id;
  $('assessTitle').textContent=`Room ${t.room} · ${t.issue}`;
- $('assessContext').innerHTML=kv([['Category',t.category],['Reported by',esc(t.reportedBy),fmtDT(t.reportedAt)],['Room status',ROOM_LABEL[rooms.find(r=>r.n===t.room)?.status]||'—',rooms.find(r=>r.n===t.room)?.stay?'Guest in room':'']]);
+ $('assessContext').innerHTML=kv([['Work order',esc(t.ticketNo||'—'),ticketSource(t)],['Category',t.category],t.item&&['Item',esc(t.item)],['What is wrong',esc(t.description||t.issue)],t.notes&&['Notes',esc(t.notes)],['Reported by',esc(t.reportedBy),fmtDT(t.reportedAt)],t.suggestedPriority&&['Suggested urgency',esc(t.suggestedPriority)],['Room status',ROOM_LABEL[rooms.find(r=>r.n===t.room)?.status]||'—',rooms.find(r=>r.n===t.room)?.stay?'Guest in room':'']]);
  $('assessTechnician').innerHTML=technicians.map(n=>`<option value="${esc(staffIds[n]||'')}">${esc(n)}</option>`).join('');
  $('assessNotes').value='';
+ $('assessPriority').value=t.suggestedPriority||'Medium';
  openBackdrop('assessBackdrop');
 }
 function openTicketUpdate(id){
@@ -1833,7 +1943,7 @@ function ticketCard(t){
    <span class="li-lead${t.stage==='resolved'?' tone-success':t.priority==='High'?' tone-danger':''}">${t.room}</span>
    <div style="min-width:0">
      <div class="wo-title">${esc(t.issue)}</div>
-     <p class="wo-sub">${t.category} · reported by ${esc(t.reportedBy)} on ${fmtDT(t.reportedAt)}</p>
+     <p class="wo-sub">${esc(t.ticketNo||'')} · ${t.category} · reported by ${esc(t.reportedBy)}${t.source==='cleaning'?' while cleaning':''} on ${fmtDT(t.reportedAt)}</p>
      <div class="wo-tags">
        ${prioTag(t.priority)}
        ${chip(t.status,ticketTone(t),{dot:true})}
@@ -1857,7 +1967,7 @@ function renderTickets(){
  let sf=$('ticketStatusFilter').value;const pf=$('ticketPriorityFilter').value,cf=$('ticketCategoryFilter').value;
  const isSup=currentUser.role==='supervisor',isTech=currentUser.role==='maintenance';
  if(isTech&&sf==='open'){sf='all';$('ticketStatusFilter').value='all';}
- setPageSubtitle('maintenance',isSup?'Assess reported issues, then forward them to a technician.':isTech?'Work orders forwarded to maintenance by the housekeeping supervisor.':'Work orders assessed by the supervisor and assigned to technicians.');
+ setPageSubtitle('maintenance',isSup?'Create tickets, assess reported issues, then forward them to a technician.':isTech?'Work orders forwarded to maintenance by the housekeeping supervisor.':'Work orders assessed by the supervisor and assigned to technicians.');
  const assessN=tickets.filter(t=>t.stage==='assessment').length;
  $('maintenanceStats').innerHTML=statStrip([
    !isTech&&{label:'Awaiting assessment',value:assessN,sub:'with the supervisor',attn:assessN>0&&isSup},
@@ -1898,9 +2008,12 @@ function showTicketLog(id){
  if(currentUser.role==='maintenance'&&t.stage==='assigned')foot.push(`<button class="btn btn-primary" data-ticket="${t.id}" type="button">${icon('edit','sm')}Update progress</button>`);
  openDrawer({eyebrow:`Work order · Room ${t.room}`,title:t.issue,meta:prioTag(t.priority)+chip(t.status,ticketTone(t),{dot:true}),
    body:`<section class="drawer-section"><h3>${icon('file','sm')}Details</h3>${kv([
+     ['Work order',esc(t.ticketNo||'—')],['Reported by',esc(t.reportedBy),fmtDT(t.reportedAt)],['How it was reported',ticketSource(t)],
+     t.item&&['Item',esc(t.item)],['What is wrong',esc(t.description||t.issue),'','full'],t.notes&&['Notes',esc(t.notes),'','full'],
+     t.suggestedPriority&&['Suggested urgency',esc(t.suggestedPriority)],
      ['Category',t.category],['Room impact',t.impact||'Not assessed yet'],
      ['Assigned to',esc(t.assignedTo)||'Unassigned'],['Estimated completion',t.eta?fmtDT(t.eta):'—'],
-     ['Parts used',esc(t.parts)||'None recorded'],['Reported',`${esc(t.reportedBy)}`,fmtDT(t.reportedAt)]
+     ['Parts used',esc(t.parts)||'None recorded']
    ])}</section>
    <section class="drawer-section"><h3>${icon('history','sm')}Activity log</h3><div class="timeline">${t.history.map((h,i)=>`<div class="tl-item ${i===t.history.length-1&&t.stage==='resolved'?'done':''}"><span class="tl-dot"></span><div class="tl-body"><strong>${esc(h.what)}</strong><small>${esc(h.who)} · ${fmtDT(h.when)}</small></div></div>`).join('')}</div></section>`,
    foot:foot.join('')});
@@ -3024,12 +3137,25 @@ function wire(){
  $('issueForm').onsubmit=async e=>{
    e.preventDefault();
    if(!validateRequired(e.target))return;
+   const desc=$('issueDescription').value.trim();
+   if(desc.length<5){warn('Describe the problem in a few more words.');$('issueDescription').focus();return;}
    const form=e.target;form.dataset.rid=form.dataset.rid||API.newRequestId();
-   const room=$('issueRoom').value.replace('Room ','');
-   const ok=await act(()=>API.post('/api/maintenance',{roomNumber:room,category:$('issueCategory').value,description:$('issueDescription').value.trim(),clientRequestId:form.dataset.rid}),
-     {button:form.querySelector('[type=submit]'),success:'Issue sent to the housekeeping supervisor.'});
-   if(ok){closeBackdrop('issueModalBackdrop');form.reset();delete form.dataset.rid;}
+   const room=$('issueRoom').value,sup=currentUser.role==='supervisor';
+   // No reporter fields are sent: the server records the signed-in user.
+   const body={roomNumber:room,category:$('issueCategory').value,description:desc,clientRequestId:form.dataset.rid};
+   const item=$('issueItem').value.trim(),notes=$('issueNotes').value.trim(),pr=$('issuePriority').value;
+   if(item)body.item=item;if(notes)body.notes=notes;if(pr)body.priority=pr;
+   const made=await act(()=>API.post('/api/maintenance',body),{button:$('issueSubmitBtn'),
+     success:d=>sup?`${d.ticketNo} created for Room ${room}. Assess it to forward it to maintenance.`:`${d.ticketNo} sent to the housekeeping supervisor.`});
+   if(made){
+     closeBackdrop('issueModalBackdrop');form.reset();delete form.dataset.rid;
+     if(sup&&made.id&&tickets.some(x=>x.id===made.id&&x.stage==='assessment'))openAssess(made.id);
+   }
  };
+ $('createTicketBtn').onclick=()=>openIssueModal();
+ $('submitTaskForm').onsubmit=submitTaskForInspection;
+ document.querySelectorAll('input[name=submitDamage]').forEach(r=>r.onchange=()=>setDamageMode(r.value==='yes'&&r.checked));
+ $('damageAddBtn').onclick=()=>{addDamageRow();const rowsEl=$('damageItems').children;rowsEl[rowsEl.length-1].querySelector('.dmg-item').focus();};
  $('assessForm').onsubmit=async e=>{
    e.preventDefault();
    const id=$('assessTicketId').value;const t=tickets.find(x=>x.id===id);if(!t)return;

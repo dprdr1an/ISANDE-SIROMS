@@ -1043,3 +1043,15 @@ body.booting .auth,body.booting .app-shell{visibility:hidden}
   .pdf-list .list-item{flex-wrap:wrap}
   .pdf-list .li-actions{width:100%;display:flex;justify-content:flex-end}
 }
+
+/* Damage report on "Submit for inspection" */
+.damage-q{border:0;margin:0;padding:0;min-width:0}
+.damage-q legend{margin-bottom:8px}
+.damage-choice{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+/* Explicit state class: :has() does not reliably restyle the radio that was just unchecked. */
+.damage-choice label.check-row{background:var(--surface);border-color:var(--border);color:var(--text)}
+.damage-choice label.check-row.is-on{background:var(--success-bg);border-color:#bfdeb4;color:var(--success-fg)}
+.damage-items{display:grid;gap:12px;margin-top:16px}
+.damage-item{border:1px solid var(--border);border-radius:var(--r);padding:14px;background:var(--surface-soft)}
+.damage-item-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:10px;font-size:var(--fs-sm);font-weight:var(--fw-semibold)}
+@media (max-width:640px){.damage-choice{grid-template-columns:1fr}}

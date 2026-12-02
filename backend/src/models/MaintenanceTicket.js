@@ -5,7 +5,7 @@ const { cleanJSON, AuditEntry, actorFields } = require('./common');
 
 /**
  * Work order. stage drives visibility:
- *   assessment → only the reporting housekeeper, supervisor and manager see it
+ *   assessment → not shown to maintenance staff (supervisor assesses first)
  *   assigned   → forwarded to maintenance
  *   resolved   → closed
  */
@@ -17,6 +17,13 @@ const MaintenanceTicketSchema = new Schema({
   category: { type: String, required: true, enum: TICKET_CATEGORIES },
   issue: { type: String, required: true, trim: true, maxlength: 120 },
   description: { type: String, trim: true, maxlength: 1000, default: '' },
+  // Added for reporting during cleaning and by supervisors. All optional with
+  // defaults, so tickets created before these fields existed read as before.
+  item: { type: String, trim: true, maxlength: 80, default: '' },              // damaged item or equipment
+  notes: { type: String, trim: true, maxlength: 500, default: '' },
+  suggestedPriority: { type: String, enum: [...TICKET_PRIORITIES, null], default: null }, // reporter's suggestion; the supervisor sets `priority`
+  source: { type: String, enum: ['report', 'cleaning', 'supervisor'], default: 'report' },
+  task: { type: Schema.Types.ObjectId, ref: 'HousekeepingTask', default: null }, // cleaning task it was reported from
   priority: { type: String, enum: [...TICKET_PRIORITIES, null], default: null },
   impact: { type: String, enum: [...TICKET_IMPACTS, null], default: null },
   status: { type: String, enum: TICKET_STATUSES, default: 'Awaiting assessment' },
@@ -36,6 +43,7 @@ const MaintenanceTicketSchema = new Schema({
 
 MaintenanceTicketSchema.index({ stage: 1, priority: 1 });
 MaintenanceTicketSchema.index({ room: 1, stage: 1 });
+MaintenanceTicketSchema.index({ task: 1 });
 cleanJSON(MaintenanceTicketSchema, ['clientRequestId']);
 
 module.exports = model('MaintenanceTicket', MaintenanceTicketSchema);

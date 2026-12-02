@@ -5,11 +5,12 @@
  * approval requires every checklist item to pass. A room becomes Available
  * only on approval (and only if no guest or maintenance hold is on it).
  */
-const { HousekeepingTask, Room, User } = require('../models');
+const { HousekeepingTask, Room, User, MaintenanceTicket } = require('../models');
 const { INSPECT_CHECKS, TASK_TYPES } = require('../config/business');
 const { runWorkflow, opt } = require('../utils/workflow');
 const { notFound, conflict, forbidden, unprocessable, badRequest } = require('../utils/errors');
 const { actor, notify, transition } = require('./shared');
+const maintenance = require('./maintenanceService');
 
 async function getTask(id, session) {
   const t = await HousekeepingTask.findById(id, null, opt(session));
@@ -85,15 +86,35 @@ async function start(user, id) {
   });
 }
 
-/** Housekeeper: In Progress → Ready for Inspection. */
-async function submit(user, id) {
+/**
+ * Housekeeper: In Progress → Ready for Inspection.
+ * `damages` (optional) lists damaged or broken items found while cleaning.
+ * Each one becomes a maintenance work order for this room, linked to this
+ * task and reported by the signed-in housekeeper, in the same workflow as
+ * the status change: on a replica set (Atlas) both succeed or neither does.
+ * Each item has a key made from the task, the inspection round and its
+ * position, so a retried request cannot create a second ticket; an item
+ * already reported for this task and still open is reused, not duplicated.
+ */
+async function submit(user, id, b = {}) {
   const t = await getTask(id);
   assertOwn(user, t);
   if (t.status !== 'In Progress') throw conflict(t.status === 'Ready for Inspection' ? 'This room is already waiting for inspection.' : `This task is ${t.status}.`, 'ALREADY_DONE');
+  const damages = b.damages || [];
+  const room = damages.length ? await Room.findById(t.room) : null;
+  if (damages.length && !room) throw notFound('Room');
+  const round = (t.inspections || []).length;
   return runWorkflow(async s => {
+    const tickets = [];
+    for (const [i, d] of damages.entries()) {
+      const out = await maintenance.createTicket(user, { ...d, roomNumber: t.roomNumber },
+        { source: 'cleaning', key: `hk-submit:${t._id}:${round}:${i}`, task: t, room }, s);
+      tickets.push(out.ticket);
+    }
     const updated = await transition(HousekeepingTask, { _id: t._id, status: 'In Progress' }, { $set: { status: 'Ready for Inspection', submittedAt: new Date() } }, s);
-    await notify(['supervisor'], 'Room ready for inspection', `Room ${t.roomNumber} was submitted by ${user.name}.`, s);
-    return updated;
+    const extra = tickets.length ? ` ${tickets.length} maintenance issue${tickets.length > 1 ? 's were' : ' was'} reported (${tickets.map(x => x.ticketNo).join(', ')}).` : '';
+    await notify(['supervisor'], 'Room ready for inspection', `Room ${t.roomNumber} was submitted by ${user.name}.${extra}`, s);
+    return { task: updated, tickets };
   });
 }
 
@@ -103,6 +124,13 @@ async function review(user, id, { decision, checklist = [], note = '' }) {
   if (t.kind !== 'cleaning') throw badRequest('Checkout inspections are reviewed by the front desk at checkout.');
   if (t.status !== 'Ready for Inspection') throw conflict(`Room ${t.roomNumber} is not waiting for inspection (status: ${t.status}).`, 'ALREADY_DONE');
   const results = INSPECT_CHECKS.map((item, i) => ({ item, passed: checklist[i] === true }));
+  // A reported issue that the supervisor has not assessed yet may need the room
+  // taken offline. Approving first would make the room available before that
+  // is decided, so approval waits for the assessment (recleaning does not).
+  if (decision === 'approve') {
+    const pending = await MaintenanceTicket.findOne({ room: t.room, stage: 'assessment' });
+    if (pending) throw conflict(`Room ${t.roomNumber} has a maintenance issue awaiting your assessment (${pending.ticketNo} · ${pending.issue}). Assess it first, then approve the room.`, 'ASSESSMENT_PENDING');
+  }
   return runWorkflow(async s => {
     if (decision === 'approve') {
       const failed = results.filter(r => !r.passed).length;

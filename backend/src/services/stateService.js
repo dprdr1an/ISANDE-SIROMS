@@ -55,8 +55,13 @@ const vmTask = t => ({
 const vmTicket = t => ({
   id: String(t._id), ticketNo: t.ticketNo, room: t.roomNumber, category: t.category, issue: t.issue, description: t.description,
   priority: t.priority, impact: t.impact, status: t.status, stage: t.stage, eta: t.eta ? isoLocal(t.eta) : '',
-  assignedTo: t.assignedToName || '', reportedBy: t.reportedByName, reportedAt: isoLocal(t.reportedAt), resolvedAt: t.resolvedAt ? isoLocal(t.resolvedAt) : undefined,
-  parts: t.parts, history: t.history.map(h => ({ when: isoLocal(h.at), who: h.byName, what: h.what }))
+  assignedTo: t.assignedToName || '',
+  // Snapshot of the reporter's name taken from the session when the ticket was created.
+  // A ticket with no recorded reporter shows "Unknown" rather than a guessed name.
+  reportedBy: t.reportedByName || 'Unknown', reportedById: t.reportedBy ? String(t.reportedBy) : null,
+  reportedAt: isoLocal(t.reportedAt), resolvedAt: t.resolvedAt ? isoLocal(t.resolvedAt) : undefined,
+  item: t.item || '', notes: t.notes || '', suggestedPriority: t.suggestedPriority || null, source: t.source || 'report', taskId: t.task ? String(t.task) : null,
+  parts: t.parts, history: t.history.map(h => ({ when: isoLocal(h.at), who: h.byName || 'Unknown', what: h.what }))
 });
 const vmRequest = q => ({ id: String(q._id), requestNo: q.requestNo, room: q.roomNumber, guest: q.guestName, items: q.items.map(i => ({ name: i.name, qty: i.qty, price: i.unitPrice })), notes: q.notes, status: q.status, createdAt: isoLocal(q.createdAt), by: q.createdByName });
 const vmLost = x => ({

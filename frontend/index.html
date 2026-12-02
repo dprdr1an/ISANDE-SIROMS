@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="color-scheme" content="light" />
   <title>SIROMS · Siesta Spaces</title>
+  <link rel="icon" href="data:," />
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body class="logged-out">
@@ -327,7 +328,7 @@
         <div class="page-head-text"><h1 class="page-title">Housekeeping</h1><p class="page-sub"></p></div>
         <div class="page-head-actions">
           <button class="btn btn-secondary" id="cleaningHistoryBtn" type="button"><svg class="icon sm"><use href="#i-history"/></svg>Cleaning history</button>
-          <button class="btn btn-secondary housekeeper-only" id="reportMaintenance" type="button"><svg class="icon sm"><use href="#i-flag"/></svg>Report room issue</button>
+          <button class="btn btn-secondary housekeeper-only" id="reportMaintenance" type="button"><svg class="icon sm"><use href="#i-flag"/></svg>Report maintenance issue</button>
           <button class="btn btn-primary supervisor-only" id="assignHousekeepingTask" type="button"><svg class="icon sm"><use href="#i-plus"/></svg>Assign task</button>
         </div>
       </header>
@@ -368,7 +369,7 @@
     <section id="maintenance" class="page">
       <header class="page-head">
         <div class="page-head-text"><h1 class="page-title">Maintenance</h1><p class="page-sub"></p></div>
-        <div class="page-head-actions"><button class="btn btn-secondary" id="maintenanceLogBtn" type="button"><svg class="icon sm"><use href="#i-history"/></svg>Room logs</button></div>
+        <div class="page-head-actions"><button class="btn btn-secondary" id="maintenanceLogBtn" type="button"><svg class="icon sm"><use href="#i-history"/></svg>Room logs</button><button class="btn btn-primary supervisor-only" id="createTicketBtn" type="button"><svg class="icon sm"><use href="#i-plus"/></svg>Create maintenance ticket</button></div>
       </header>
       <div id="maintenanceStats"></div>
       <div id="assessmentQueue"></div>
@@ -514,16 +515,44 @@
   <footer class="modal-foot"><button class="btn btn-secondary" type="button" id="confirmCancel">Cancel</button><button class="btn btn-primary" type="button" id="confirmOk">Confirm</button></footer>
 </div></div>
 
-<!-- Report room issue -->
+<!-- Report a maintenance issue (housekeeper) / create a maintenance ticket (supervisor) -->
 <div class="modal-backdrop" id="issueModalBackdrop"><div class="modal" role="dialog" aria-modal="true" aria-labelledby="issueTitle">
-  <header class="modal-head"><div><p class="eyebrow">Maintenance</p><h2 id="issueTitle">Report a room issue</h2><p class="modal-desc">This goes to the housekeeping supervisor first. They assess the room impact before it reaches maintenance.</p></div><button class="icon-btn plain modal-close" data-close="issueModalBackdrop" type="button" aria-label="Close"><svg class="icon"><use href="#i-x"/></svg></button></header>
+  <header class="modal-head"><div><p class="eyebrow">Maintenance</p><h2 id="issueTitle">Report a maintenance issue</h2><p class="modal-desc" id="issueDesc">This goes to the housekeeping supervisor first. They assess the room impact before it reaches maintenance.</p></div><button class="icon-btn plain modal-close" data-close="issueModalBackdrop" type="button" aria-label="Close"><svg class="icon"><use href="#i-x"/></svg></button></header>
   <form class="modal-form" id="issueForm" novalidate>
-    <div class="modal-body"><div class="form-grid">
-      <label>Room<select id="issueRoom"></select></label>
-      <label>Issue category<select id="issueCategory"><option>Plumbing</option><option>Air-conditioning</option><option>Electrical</option><option>Furniture / Fixture</option><option>Appliance</option><option>Other</option></select></label>
-      <label class="full">What is wrong? <span class="sr-only">(required)</span><textarea id="issueDescription" required placeholder="Example: The bathroom faucet is loose and keeps dripping."></textarea></label>
-    </div></div>
-    <footer class="modal-foot"><button class="btn btn-secondary" type="button" data-close="issueModalBackdrop">Cancel</button><button class="btn btn-primary" type="submit">Send to supervisor</button></footer>
+    <div class="modal-body">
+      <div class="callout warning hidden" id="issueExisting" style="margin-bottom:16px"></div>
+      <div class="form-grid">
+        <label>Room<select id="issueRoom"></select></label>
+        <label>Issue category<select id="issueCategory"><option>Plumbing</option><option>Air-conditioning</option><option>Electrical</option><option>Furniture / Fixture</option><option>Appliance</option><option>Other</option></select></label>
+        <label>Item or equipment <span class="field-hint">Optional</span><input id="issueItem" maxlength="80" placeholder="e.g. Bathroom faucet" autocomplete="off"></label>
+        <label>Urgency <span class="field-hint">Your suggestion</span><select id="issuePriority"><option value="">Let the supervisor decide</option><option>High</option><option>Medium</option><option>Low</option></select></label>
+        <label class="full">What is wrong? <span class="sr-only">(required)</span><textarea id="issueDescription" required maxlength="1000" placeholder="Example: The bathroom faucet is loose and keeps dripping."></textarea></label>
+        <label class="full">Notes <span class="field-hint">Optional</span><input id="issueNotes" maxlength="500" placeholder="Anything the technician should know" autocomplete="off"></label>
+      </div>
+      <p class="field-hint mt-4" id="issueReporter"></p>
+    </div>
+    <footer class="modal-foot"><button class="btn btn-secondary" type="button" data-close="issueModalBackdrop">Cancel</button><button class="btn btn-primary" type="submit" id="issueSubmitBtn">Send to supervisor</button></footer>
+  </form>
+</div></div>
+
+<!-- Housekeeper: submit a cleaning task for inspection, optionally reporting damage -->
+<div class="modal-backdrop" id="submitTaskBackdrop"><div class="modal" role="dialog" aria-modal="true" aria-labelledby="submitTaskTitle">
+  <header class="modal-head"><div><p class="eyebrow">Ready for inspection</p><h2 id="submitTaskTitle">Submit room for inspection</h2><p class="modal-desc" id="submitTaskDesc"></p></div><button class="icon-btn plain modal-close" data-close="submitTaskBackdrop" type="button" aria-label="Close"><svg class="icon"><use href="#i-x"/></svg></button></header>
+  <form class="modal-form" id="submitTaskForm" novalidate>
+    <div class="modal-body">
+      <input type="hidden" id="submitTaskId">
+      <div class="callout info hidden" id="submitTaskExisting" style="margin-bottom:16px"></div>
+      <fieldset class="damage-q"><legend class="field-label">Did you find anything damaged or not working in this room?</legend>
+        <div class="damage-choice">
+          <label class="check-row"><input type="radio" name="submitDamage" value="no" checked> No, nothing to report</label>
+          <label class="check-row"><input type="radio" name="submitDamage" value="yes"> Yes, report it to maintenance</label>
+        </div>
+      </fieldset>
+      <div id="damageItems" class="damage-items" hidden></div>
+      <button class="btn btn-secondary btn-sm mt-4" type="button" id="damageAddBtn" hidden><svg class="icon sm"><use href="#i-plus"/></svg>Add another item</button>
+      <p class="field-hint mt-4" id="submitTaskReporter"></p>
+    </div>
+    <footer class="modal-foot"><button class="btn btn-secondary" type="button" data-close="submitTaskBackdrop">Cancel</button><button class="btn btn-primary" type="submit" id="submitTaskBtn"><svg class="icon sm"><use href="#i-check"/></svg>Submit for inspection</button></footer>
   </form>
 </div></div>
 
@@ -588,6 +617,7 @@
   <form class="modal-form" id="inspectForm" novalidate>
     <div class="modal-body">
       <input type="hidden" id="inspectTaskId">
+      <div class="callout warning hidden" id="inspectMaintNote" style="margin-bottom:16px"></div>
       <div class="check-progress" id="inspectProgress"></div>
       <div class="checklist one-col" id="inspectChecklist"></div>
       <label class="field mt-4"><span class="field-label">Inspection note <span class="field-hint">Shared with the housekeeper</span></span><textarea id="inspectNote" placeholder="Optional remarks, e.g. what needs redoing."></textarea></label>

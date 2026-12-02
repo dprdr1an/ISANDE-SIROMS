@@ -107,8 +107,8 @@ Booking status flow:
 | POST | `/housekeeping/tasks` | supervisor | `{ roomNumber, assigneeId, type, priority, note? }`. Only one open task per room and type (409 otherwise). |
 | PATCH | `/housekeeping/tasks/:id/assign` | supervisor | `{ assigneeId, type?, priority?, note? }` |
 | POST | `/housekeeping/tasks/:id/start` | housekeeper (assignee) | Assigned → In Progress |
-| POST | `/housekeeping/tasks/:id/submit` | housekeeper (assignee) | In Progress → Ready for Inspection |
-| POST | `/housekeeping/tasks/:id/review` | supervisor | `{ decision: "approve" \| "reclean", checklist: [bool…], note? }`. Approve requires every checklist item to be true. The room returns to `available` only if it has no guest and is not under maintenance. |
+| POST | `/housekeeping/tasks/:id/submit` | housekeeper (assigned) | `{ damages?: [{ item, category, description, priority?, notes? }] }` (max 5). In Progress → Ready for Inspection. Each damage item becomes a work order for the task's room, linked to the task (`source: "cleaning"`) and reported by the signed-in housekeeper, in the same transaction as the status change. Retries and re-submissions after recleaning do not duplicate tickets. Response: the task plus `tickets`. |
+| POST | `/housekeeping/tasks/:id/review` | supervisor | `{ decision: "approve" \| "reclean", checklist: [bool…], note? }`. Approve requires every checklist item to be true. The room returns to `available` only if it has no guest and is not under maintenance. Approval is refused (409 `ASSESSMENT_PENDING`) while the room has a work order awaiting assessment. |
 
 ## Checkout inspections & incidents
 
@@ -127,7 +127,7 @@ Booking status flow:
 |---|---|---|---|
 | GET | `/maintenance` | page: maintenance | Maintenance staff don't see tickets awaiting assessment |
 | GET | `/maintenance/:id` | page: maintenance | |
-| POST | `/maintenance` | housekeeper | `{ roomNumber, category, description, clientRequestId? }` |
+| POST | `/maintenance` | housekeeper, supervisor | `{ roomNumber, category, description, item?, notes?, priority?, clientRequestId? }`. Creates a work order awaiting assessment. The reporter is always the signed-in user; any reporter fields in the body are ignored. `priority` is the reporter's suggestion (`suggestedPriority`); the supervisor sets the real priority when assessing. A repeated `clientRequestId` returns the same ticket. |
 | POST | `/maintenance/:id/assess` | supervisor | `{ priority, impact, technicianId, note? }`. `impact: "Room must be taken offline"` sets a vacant room to `maintenance`. |
 | POST | `/maintenance/:id/updates` | maintenance | `{ status, availability, eta, parts?, notes }`. `availability` is one of `Keep room offline`, `Send to housekeeping` or `Return to available`. `Return to available` is refused while a housekeeping task is open. |
 
