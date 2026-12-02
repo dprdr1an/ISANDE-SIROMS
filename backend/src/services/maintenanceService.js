@@ -32,7 +32,8 @@ function issueTitle(b) {
 const SOURCE_NOTE = {
   report: 'Issue reported to supervisor',
   supervisor: 'Ticket created by the housekeeping supervisor',
-  cleaning: 'Reported during cleaning'
+  cleaning: 'Reported during cleaning',
+  inspection: 'Found during the cleaning inspection'
 };
 
 /**
@@ -57,7 +58,7 @@ async function createTicket(user, b, { source, key, task = null, room = null }, 
     const open = await MaintenanceTicket.findOne({ task: task._id, item: rx, stage: { $ne: 'resolved' } }, null, opt(s));
     if (open) return { ticket: open, created: false };
   }
-  const what = source === 'cleaning' && task ? `${SOURCE_NOTE.cleaning} (${task.type}, Room ${room.number})` : SOURCE_NOTE[source];
+  const what = task && SOURCE_NOTE[source] && ['cleaning', 'inspection'].includes(source) ? `${SOURCE_NOTE[source]} (${task.type}, Room ${room.number})` : SOURCE_NOTE[source];
   const notes = b.notes ? b.notes.trim() : '';
   try {
     const [t] = await MaintenanceTicket.create([{
@@ -80,6 +81,13 @@ async function createTicket(user, b, { source, key, task = null, room = null }, 
     throw e;
   }
 }
+
+/**
+ * Idempotency key for damage reported against a cleaning task: the task, the
+ * inspection round and the item name. A retry of the same report returns the
+ * same ticket; a different item in the same round gets its own ticket.
+ */
+const damageKey = (prefix, task, item) => `${prefix}:${task._id}:${(task.inspections || []).length}:${item.trim().toLowerCase()}`;
 
 /** Housekeeper or supervisor reports an issue directly (not tied to a cleaning task). */
 async function report(user, b) {
@@ -142,4 +150,4 @@ async function update(user, id, b) {
   });
 }
 
-module.exports = { list, get, report, createTicket, assess, update, TICKET_ACTIVE };
+module.exports = { list, get, report, createTicket, damageKey, assess, update, TICKET_ACTIVE };

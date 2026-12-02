@@ -92,9 +92,9 @@ async function start(user, id) {
  * Each one becomes a maintenance work order for this room, linked to this
  * task and reported by the signed-in housekeeper, in the same workflow as
  * the status change: on a replica set (Atlas) both succeed or neither does.
- * Each item has a key made from the task, the inspection round and its
- * position, so a retried request cannot create a second ticket; an item
- * already reported for this task and still open is reused, not duplicated.
+ * Each item has a key made from the task, the inspection round and the item
+ * name, so a retried request cannot create a second ticket; an item already
+ * reported for this task and still open is reused, not duplicated.
  */
 async function submit(user, id, b = {}) {
   const t = await getTask(id);
@@ -103,18 +103,40 @@ async function submit(user, id, b = {}) {
   const damages = b.damages || [];
   const room = damages.length ? await Room.findById(t.room) : null;
   if (damages.length && !room) throw notFound('Room');
-  const round = (t.inspections || []).length;
   return runWorkflow(async s => {
     const tickets = [];
-    for (const [i, d] of damages.entries()) {
+    for (const d of damages) {
       const out = await maintenance.createTicket(user, { ...d, roomNumber: t.roomNumber },
-        { source: 'cleaning', key: `hk-submit:${t._id}:${round}:${i}`, task: t, room }, s);
+        { source: 'cleaning', key: maintenance.damageKey('hk-submit', t, d.item), task: t, room }, s);
       tickets.push(out.ticket);
     }
     const updated = await transition(HousekeepingTask, { _id: t._id, status: 'In Progress' }, { $set: { status: 'Ready for Inspection', submittedAt: new Date() } }, s);
     const extra = tickets.length ? ` ${tickets.length} maintenance issue${tickets.length > 1 ? 's were' : ' was'} reported (${tickets.map(x => x.ticketNo).join(', ')}).` : '';
     await notify(['supervisor'], 'Room ready for inspection', `Room ${t.roomNumber} was submitted by ${user.name}.${extra}`, s);
     return { task: updated, tickets };
+  });
+}
+
+/**
+ * Supervisor: report damage found while inspecting a room that is Ready for
+ * Inspection. Each item becomes a work order reported by the supervisor and
+ * linked to the task; the task itself does not change. The supervisor then
+ * assesses the new work orders before approving the room (see review()).
+ */
+async function reportDamage(user, id, b) {
+  const t = await getTask(id);
+  if (t.kind !== 'cleaning') throw badRequest('Checkout inspections record damage on the checkout inspection form.');
+  if (t.status !== 'Ready for Inspection') throw conflict(`Room ${t.roomNumber} is not waiting for inspection (status: ${t.status}).`, 'ALREADY_DONE');
+  const room = await Room.findById(t.room);
+  if (!room) throw notFound('Room');
+  return runWorkflow(async s => {
+    const tickets = [];
+    for (const d of b.damages) {
+      const out = await maintenance.createTicket(user, { ...d, roomNumber: t.roomNumber },
+        { source: 'inspection', key: maintenance.damageKey('insp', t, d.item), task: t, room }, s);
+      tickets.push(out.ticket);
+    }
+    return { task: t, tickets };
   });
 }
 
@@ -151,4 +173,4 @@ async function review(user, id, { decision, checklist = [], note = '' }) {
   });
 }
 
-module.exports = { list, history, create, reassign, start, submit, review, getTask };
+module.exports = { list, history, create, reassign, start, submit, reportDamage, review, getTask };

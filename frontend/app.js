@@ -180,6 +180,7 @@ const ticketLine=t=>`<strong>${esc(t.ticketNo||'Work order')}</strong> · ${esc(
 // How a work order entered the system (shown on the work order and to the supervisor).
 function ticketSource(t){
  if(t.source==='cleaning'){const k=tasks.find(x=>x.id===t.taskId);return `Reported while cleaning${k?` (${esc(k.type)})`:''}`;}
+ if(t.source==='inspection'){const k=tasks.find(x=>x.id===t.taskId);return `Found during the cleaning inspection${k?` (${esc(k.type)})`:''}`;}
  if(t.source==='supervisor')return 'Created by the housekeeping supervisor';
  return 'Reported directly';
 }
@@ -310,6 +311,7 @@ function closeBackdrop(id){
  const i=overlayStack.lastIndexOf(id);if(i>-1)overlayStack.splice(i,1);
  if(!overlayStack.length)document.body.style.overflow='';
  if(id==='confirmBackdrop'&&confirmDialog._resolve){confirmDialog._resolve(false);confirmDialog._resolve=null;}
+ if(id==='assessBackdrop'){inspectResume=null;assessQueue=[];}
  const rf=el._returnFocus;if(rf&&document.contains(rf)&&rf.offsetParent!==null)rf.focus({preventScroll:true});
 }
 function closeAllOverlays(){[...overlayStack].reverse().forEach(closeBackdrop);}
@@ -1582,8 +1584,11 @@ async function advanceTask(id,btn){
 // broken, each item becomes a maintenance work order in the same request; the
 // room comes from the task and the reporter from the session.
 const DAMAGE_CATS=['Plumbing','Air-conditioning','Electrical','Furniture / Fixture','Appliance','Other'];
-function addDamageRow(){
- const box=$('damageItems');if(box.children.length>=5)return;
+// Damage rows are shared by the housekeeper's submit dialog (damageItems) and the
+// supervisor's inspection (inspectDamageItems). Same fields, same validation.
+const DAMAGE_UI={submit:{box:'damageItems',add:'damageAddBtn',radio:'submitDamage'},inspect:{box:'inspectDamageItems',add:'inspectDamageAddBtn',radio:'inspectDamage'}};
+function addDamageRow(kind='submit'){
+ const ui=DAMAGE_UI[kind],box=$(ui.box);if(box.children.length>=5)return;
  const el=document.createElement('div');el.className='damage-item';
  el.innerHTML=`<div class="damage-item-head"><span class="dmg-n"></span><button type="button" class="btn btn-ghost btn-sm dmg-remove">${icon('x','sm')}Remove</button></div>
    <div class="form-grid">
@@ -1593,21 +1598,49 @@ function addDamageRow(){
      <label>Urgency <span class="field-hint">Your suggestion</span><select class="dmg-pr"><option value="">Let the supervisor decide</option><option>High</option><option>Medium</option><option>Low</option></select></label>
      <label>Notes <span class="field-hint">Optional</span><input class="dmg-notes" maxlength="500" autocomplete="off"></label>
    </div>`;
- el.querySelector('.dmg-remove').onclick=()=>{el.remove();numberDamageRows();};
- box.appendChild(el);numberDamageRows();
+ el.querySelector('.dmg-remove').onclick=()=>{el.remove();numberDamageRows(kind);};
+ box.appendChild(el);numberDamageRows(kind);
 }
-function numberDamageRows(){
- const rowsEl=[...$('damageItems').children];
+function numberDamageRows(kind='submit'){
+ const ui=DAMAGE_UI[kind],rowsEl=[...$(ui.box).children];
  rowsEl.forEach((r,i)=>{r.querySelector('.dmg-n').textContent=`Item ${i+1}`;r.querySelector('.dmg-remove').hidden=rowsEl.length===1;});
- $('damageAddBtn').hidden=$('damageItems').hidden||rowsEl.length>=5;
+ $(ui.add).hidden=$(ui.box).hidden||rowsEl.length>=5;
 }
-function setDamageMode(on){
- document.querySelectorAll('input[name=submitDamage]').forEach(r=>r.closest('label').classList.toggle('is-on',r.checked));
- $('damageItems').hidden=!on;
- if(on&&!$('damageItems').children.length)addDamageRow();
- numberDamageRows();
+// Show or hide the rows to match the Yes/No choice; returns whether damage is being reported.
+function syncDamageChoice(kind){
+ const ui=DAMAGE_UI[kind];
+ const radios=[...document.querySelectorAll(`input[name=${ui.radio}]`)];
+ radios.forEach(r=>r.closest('label').classList.toggle('is-on',r.checked));
+ const on=(radios.find(r=>r.checked)||{}).value==='yes';
+ $(ui.box).hidden=!on;
+ if(on&&!$(ui.box).children.length)addDamageRow(kind);
+ numberDamageRows(kind);
+ if(on)setTimeout(()=>{const f=$(ui.box).querySelector('.dmg-item');f&&!f.value&&f.focus();},40);
+ return on;
+}
+function resetDamage(kind){
+ const ui=DAMAGE_UI[kind];
+ document.querySelector(`input[name=${ui.radio}][value=no]`).checked=true;
+ $(ui.box).innerHTML='';syncDamageChoice(kind);
+}
+// Read and validate the rows; returns the list, or null after warning about the first problem.
+function collectDamages(kind){
+ const out=[];
+ for(const row of $(DAMAGE_UI[kind].box).querySelectorAll('.damage-item')){
+   const item=row.querySelector('.dmg-item').value.trim(),desc=row.querySelector('.dmg-desc').value.trim();
+   if(item.length<2){warn('Name the damaged item or equipment.');row.querySelector('.dmg-item').focus();return null;}
+   if(desc.length<5){warn(`Describe what is wrong with the ${item.toLowerCase()} in a few words.`);row.querySelector('.dmg-desc').focus();return null;}
+   const d={item,category:row.querySelector('.dmg-cat').value,description:desc};
+   const pr=row.querySelector('.dmg-pr').value,notes=row.querySelector('.dmg-notes').value.trim();
+   if(pr)d.priority=pr;if(notes)d.notes=notes;
+   out.push(d);
+ }
+ if(!out.length){warn('Add the damaged item, or choose “No, nothing to report”.');return null;}
+ return out;
+}
+function setDamageMode(){
+ const on=syncDamageChoice('submit');
  $('submitTaskBtn').innerHTML=`${icon('check','sm')}${on?'Submit and report to maintenance':'Submit for inspection'}`;
- if(on)setTimeout(()=>{const f=$('damageItems').querySelector('.dmg-item');f&&f.focus();},40);
 }
 function openSubmitTask(id){
  const t=tasks.find(x=>x.id===id);if(!t)return;
@@ -1618,8 +1651,7 @@ function openSubmitTask(id){
  const open=openTicketsForRoom(t.room),box=$('submitTaskExisting');
  if(open.length){box.innerHTML=`${icon('info','sm')}<div>Already reported for Room ${esc(t.room)}: ${open.map(ticketLine).join('; ')}. You don't need to report ${open.length>1?'these':'this'} again.</div>`;box.classList.remove('hidden');}
  else{box.classList.add('hidden');box.innerHTML='';}
- document.querySelector('input[name=submitDamage][value=no]').checked=true;
- $('damageItems').innerHTML='';setDamageMode(false);
+ resetDamage('submit');setDamageMode();
  $('submitTaskReporter').innerHTML=reporterLine();
  openBackdrop('submitTaskBackdrop');
 }
@@ -1627,19 +1659,8 @@ async function submitTaskForInspection(e){
  e.preventDefault();
  const id=$('submitTaskId').value;const t=tasks.find(x=>x.id===id);if(!t)return;
  const yes=(document.querySelector('input[name=submitDamage]:checked')||{}).value==='yes';
- const damages=[];
- if(yes){
-   for(const row of $('damageItems').querySelectorAll('.damage-item')){
-     const item=row.querySelector('.dmg-item').value.trim(),desc=row.querySelector('.dmg-desc').value.trim();
-     if(item.length<2){warn('Name the damaged item or equipment.');row.querySelector('.dmg-item').focus();return;}
-     if(desc.length<5){warn(`Describe what is wrong with the ${item.toLowerCase()} in a few words.`);row.querySelector('.dmg-desc').focus();return;}
-     const d={item,category:row.querySelector('.dmg-cat').value,description:desc};
-     const pr=row.querySelector('.dmg-pr').value,notes=row.querySelector('.dmg-notes').value.trim();
-     if(pr)d.priority=pr;if(notes)d.notes=notes;
-     damages.push(d);
-   }
-   if(!damages.length){warn('Add the damaged item, or choose “No, nothing to report”.');return;}
- }
+ let damages=[];
+ if(yes){damages=collectDamages('submit');if(!damages)return;}
  // On failure the form stays open with what was typed; sending it again is safe
  // because the server keys each item to this task and submission.
  const out=await act(()=>API.post(`/api/housekeeping/tasks/${encodeURIComponent(id)}/submit`,{damages}),{
@@ -1650,32 +1671,91 @@ async function submitTaskForInspection(e){
 }
 // Supervisor cleaning inspection. Items start unticked so each one is a
 // deliberate check; approval stays blocked until every item passes.
-function openInspect(id){
+// When the supervisor leaves an inspection to assess work orders, their ticks and
+// note are kept and the inspection reopens after the last assessment.
+let inspectResume=null,assessQueue=[];
+function leaveInspectionToAssess(ids){
+ const id=$('inspectTaskId').value;
+ inspectResume={taskId:id,checks:[...document.querySelectorAll('.inspect-check')].map(c=>c.checked),note:$('inspectNote').value};
+ assessQueue=ids.slice(1);
+ closeBackdrop('inspectBackdrop');
+ openAssess(ids[0]);
+}
+// Called when an assessment is saved: returns what to open next (the next queued
+// work order, or the inspection being resumed). Closing the assessment without
+// saving drops the queue (see closeBackdrop).
+function afterAssessment(){
+ if(assessQueue.length){const next=assessQueue.shift(),resume=inspectResume;return ()=>{inspectResume=resume;setTimeout(()=>openAssess(next),150);};}
+ if(inspectResume){
+   const r=inspectResume;
+   const t=tasks.find(x=>x.id===r.taskId);
+   return t&&t.status==='Ready for Inspection'?()=>setTimeout(()=>openInspect(r.taskId,r),150):null;
+ }
+ return null;
+}
+function openInspect(id,resume){
  const t=tasks.find(x=>x.id===id);if(!t)return;
+ if(typeof resume!=='object'||!resume)resume=null;
  $('inspectTaskId').value=id;
  $('inspectTitle').textContent=`Inspect Room ${t.room}`;
  $('inspectDesc').innerHTML=`${esc(t.type)} by <strong>${esc(t.staff)}</strong>${t.reworked?' · re-submitted after recleaning':''}. Tick each item as you verify it — approval needs every item to pass.`;
  $('inspectChecklist').innerHTML=INSPECT_CHECKS.map((c,i)=>`<label class="check-row"><input type="checkbox" class="inspect-check" data-c="${i}"> ${c}</label>`).join('');
- $('inspectNote').value='';
+ $('inspectNote').value=resume?resume.note:'';
+ if(resume)document.querySelectorAll('.inspect-check').forEach((c,i)=>{c.checked=!!resume.checks[i];});
+ resetDamage('inspect');
+ $('inspectDamageReporter').innerHTML=reporterLine();
  const pending=tickets.filter(x=>x.room===t.room&&x.stage==='assessment');
  const note=$('inspectMaintNote');
  if(pending.length){
+   note.className='callout warning';
    note.innerHTML=`${icon('alert-circle','sm')}<div><strong>Maintenance issue not assessed yet.</strong> ${pending.map(ticketLine).join('; ')}. Assess it first so you decide whether the room must go offline; you can still return the room for recleaning.<div class="mt-4">${pending.map(x=>`<button class="btn btn-secondary btn-sm" type="button" data-assess-first="${x.id}">Assess ${esc(x.ticketNo||'issue')}</button>`).join(' ')}</div></div>`;
    note.classList.remove('hidden');
-   note.querySelectorAll('[data-assess-first]').forEach(b=>b.onclick=()=>{closeBackdrop('inspectBackdrop');openAssess(b.dataset.assessFirst);});
- }else{note.classList.add('hidden');note.innerHTML='';}
+   note.querySelectorAll('[data-assess-first]').forEach(b=>b.onclick=()=>leaveInspectionToAssess([b.dataset.assessFirst]));
+ }else{
+   const sent=tickets.filter(x=>x.taskId===id&&x.stage==='assigned');
+   if(sent.length){
+     note.className='callout info';
+     note.innerHTML=`${icon('info','sm')}<div>Damage found in this room is already with maintenance: ${sent.map(ticketLine).join('; ')}. Once everything you found has been reported, you can tick “No damage or maintenance issues” and approve.</div>`;
+   }else{note.className='callout warning hidden';note.innerHTML='';}
+ }
  const sync=()=>{
    const boxes=[...document.querySelectorAll('.inspect-check')],done=boxes.filter(b=>b.checked).length;
+   const damage=syncDamageChoice('inspect');
+   $('inspectDamageReporter').hidden=!damage;
    $('inspectProgress').innerHTML=`<span>${done} of ${boxes.length} checked</span><div class="progress success"><span style="width:${done/boxes.length*100}%"></span></div>`;
-   $('inspectApprove').disabled=done<boxes.length||pending.length>0;
-   $('inspectApprove').title=pending.length?'Assess the reported maintenance issue first':done<boxes.length?'Tick every item to approve':'';
+   // Reporting damage comes first: the new work orders are assessed before the room can be approved.
+   $('inspectApprove').innerHTML=damage?`${icon('tool','sm')}Report to maintenance &amp; assess`:`${icon('check','sm')}Approve — make available`;
+   $('inspectApprove').disabled=!damage&&(done<boxes.length||pending.length>0);
+   $('inspectApprove').title=damage?'':pending.length?'Assess the reported maintenance issue first':done<boxes.length?'Tick every item to approve':'';
  };
- document.querySelectorAll('.inspect-check').forEach(b=>b.onchange=sync);sync();
+ document.querySelectorAll('.inspect-check').forEach(b=>b.onchange=sync);
+ document.querySelectorAll('input[name=inspectDamage]').forEach(r=>r.onchange=sync);
+ sync();
  openBackdrop('inspectBackdrop');
+}
+// Supervisor reports damage found during the inspection. Returns the new work
+// orders (reported by the supervisor, linked to this task), or null on failure.
+async function reportInspectionDamage(t,btn){
+ const damages=collectDamages('inspect');if(!damages)return null;
+ const out=await act(()=>API.post(`/api/housekeeping/tasks/${encodeURIComponent(t.id)}/damage`,{damages}),{
+   button:btn,success:d=>`Reported to maintenance: ${(d.tickets||[]).map(x=>x.ticketNo).join(', ')}.`});
+ return out?out.tickets||[]:null;
 }
 async function finishInspection(approved){
  const id=$('inspectTaskId').value;const t=tasks.find(x=>x.id===id);if(!t)return;
  const checklist=[...document.querySelectorAll('.inspect-check')].map(c=>c.checked);
+ const damage=(document.querySelector('input[name=inspectDamage]:checked')||{}).value==='yes';
+ if(damage){
+   const made=await reportInspectionDamage(t,approved?$('inspectApprove'):$('inspectReject'));
+   if(!made)return;
+   resetDamage('inspect');
+   if(approved){
+     // Assess the new work orders now; the inspection reopens afterwards with the ticks kept.
+     const ids=made.filter(k=>tickets.some(x=>x.id===k.id&&x.stage==='assessment')).map(k=>k.id);
+     if(ids.length)return leaveInspectionToAssess(ids);
+     return openInspect(id,{checks:checklist,note:$('inspectNote').value});
+   }
+ }
  if(approved){
    const unchecked=checklist.filter(c=>!c).length;
    if(unchecked)return warn(`${unchecked} checklist item${unchecked>1?'s are':' is'} unticked. Approve only a fully passed room.`);
@@ -3154,15 +3234,16 @@ function wire(){
  };
  $('createTicketBtn').onclick=()=>openIssueModal();
  $('submitTaskForm').onsubmit=submitTaskForInspection;
- document.querySelectorAll('input[name=submitDamage]').forEach(r=>r.onchange=()=>setDamageMode(r.value==='yes'&&r.checked));
- $('damageAddBtn').onclick=()=>{addDamageRow();const rowsEl=$('damageItems').children;rowsEl[rowsEl.length-1].querySelector('.dmg-item').focus();};
+ document.querySelectorAll('input[name=submitDamage]').forEach(r=>r.onchange=()=>setDamageMode());
+ $('damageAddBtn').onclick=()=>{addDamageRow('submit');const rowsEl=$('damageItems').children;rowsEl[rowsEl.length-1].querySelector('.dmg-item').focus();};
+ $('inspectDamageAddBtn').onclick=()=>{addDamageRow('inspect');const rowsEl=$('inspectDamageItems').children;rowsEl[rowsEl.length-1].querySelector('.dmg-item').focus();};
  $('assessForm').onsubmit=async e=>{
    e.preventDefault();
    const id=$('assessTicketId').value;const t=tickets.find(x=>x.id===id);if(!t)return;
    const tech=$('assessTechnician').selectedOptions[0]?.textContent||'maintenance';
    const ok=await act(()=>API.post(`/api/maintenance/${encodeURIComponent(id)}/assess`,{priority:$('assessPriority').value,impact:$('assessImpact').value,technicianId:$('assessTechnician').value,note:$('assessNotes').value.trim()}),
      {button:e.target.querySelector('[type=submit]'),success:`Work order forwarded to ${tech}.`});
-   if(ok)closeBackdrop('assessBackdrop');
+   if(ok){const next=afterAssessment();const q=assessQueue;closeBackdrop('assessBackdrop');assessQueue=q;if(next)next();}
  };
  $('maintenanceUpdateForm').onsubmit=async e=>{
    e.preventDefault();

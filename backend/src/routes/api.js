@@ -106,6 +106,9 @@ const damageItem = z.object({
 });
 r.post('/housekeeping/tasks/:id/submit', allow('housekeeper'), validate(idParam, 'params'), validate(z.object({ damages: z.array(damageItem).max(5).default([]) })),
   wrap(async (req, res) => { const out = await housekeeping.submit(req.user, req.params.id, req.body); send(res, { ...vmTask(out.task), tickets: out.tickets.map(vmTicket) }); }));
+// Supervisor: damage found during the cleaning inspection (same fields as the housekeeper's report).
+r.post('/housekeeping/tasks/:id/damage', allow('supervisor'), validate(idParam, 'params'), validate(z.object({ damages: z.array(damageItem).min(1).max(5) })),
+  wrap(async (req, res) => { const out = await housekeeping.reportDamage(req.user, req.params.id, req.body); send(res, { ...vmTask(out.task), tickets: out.tickets.map(vmTicket) }, 201); }));
 r.post('/housekeeping/tasks/:id/review', allow('supervisor'), validate(idParam, 'params'), validate(z.object({
   decision: z.enum(['approve', 'reclean']), checklist: z.array(z.boolean()).max(20).default([]), note: text(500).optional()
 })), wrap(async (req, res) => { const out = await housekeeping.review(req.user, req.params.id, req.body); send(res, { task: vmTask(out.task), roomStatus: out.roomStatus }); }));

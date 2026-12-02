@@ -620,6 +620,15 @@
       <div class="callout warning hidden" id="inspectMaintNote" style="margin-bottom:16px"></div>
       <div class="check-progress" id="inspectProgress"></div>
       <div class="checklist one-col" id="inspectChecklist"></div>
+      <fieldset class="damage-q mt-4"><legend class="field-label">Did you find anything damaged or not working in this room?</legend>
+        <div class="damage-choice">
+          <label class="check-row"><input type="radio" name="inspectDamage" value="no" checked> No, nothing to report</label>
+          <label class="check-row"><input type="radio" name="inspectDamage" value="yes"> Yes, report it to maintenance</label>
+        </div>
+      </fieldset>
+      <div id="inspectDamageItems" class="damage-items" hidden></div>
+      <button class="btn btn-secondary btn-sm mt-4" type="button" id="inspectDamageAddBtn" hidden><svg class="icon sm"><use href="#i-plus"/></svg>Add another item</button>
+      <p class="field-hint mt-4" id="inspectDamageReporter" hidden></p>
       <label class="field mt-4"><span class="field-label">Inspection note <span class="field-hint">Shared with the housekeeper</span></span><textarea id="inspectNote" placeholder="Optional remarks, e.g. what needs redoing."></textarea></label>
     </div>
     <footer class="modal-foot task-buttons">

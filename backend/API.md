@@ -108,6 +108,7 @@ Booking status flow:
 | PATCH | `/housekeeping/tasks/:id/assign` | supervisor | `{ assigneeId, type?, priority?, note? }` |
 | POST | `/housekeeping/tasks/:id/start` | housekeeper (assignee) | Assigned → In Progress |
 | POST | `/housekeeping/tasks/:id/submit` | housekeeper (assigned) | `{ damages?: [{ item, category, description, priority?, notes? }] }` (max 5). In Progress → Ready for Inspection. Each damage item becomes a work order for the task's room, linked to the task (`source: "cleaning"`) and reported by the signed-in housekeeper, in the same transaction as the status change. Retries and re-submissions after recleaning do not duplicate tickets. Response: the task plus `tickets`. |
+| POST | `/housekeeping/tasks/:id/damage` | supervisor | `{ damages: [{ item, category, description, priority?, notes? }] }` (1–5). Damage found while inspecting a task that is Ready for Inspection. Each item becomes a work order awaiting assessment, reported by the signed-in supervisor and linked to the task (`source: "inspection"`). The task does not change. Retrying the same item returns the same ticket. |
 | POST | `/housekeeping/tasks/:id/review` | supervisor | `{ decision: "approve" \| "reclean", checklist: [bool…], note? }`. Approve requires every checklist item to be true. The room returns to `available` only if it has no guest and is not under maintenance. Approval is refused (409 `ASSESSMENT_PENDING`) while the room has a work order awaiting assessment. |
 
 ## Checkout inspections & incidents
