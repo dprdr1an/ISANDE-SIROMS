@@ -31,6 +31,11 @@ const payment = { method, amount: pesos };
 const refParam = z.object({ ref: z.string().regex(/^[A-Z]+-[\w-]{2,20}$/, 'Invalid booking reference.') });
 const roomParam = z.object({ number: roomNumber });
 const FRONT = allow('frontdesk');
+// Bookings may hold several rooms (up to MAX_ROOMS_PER_BOOKING); guest totals are checked against the rooms' capacity in the service.
+const roomType = z.enum(Object.keys(B.ROOM_TYPES));
+const guests = { adults: z.number().int().min(1).max(20), kids: z.number().int().min(0).max(20) };
+const roomList = item => z.array(item).min(1).max(B.MAX_ROOMS_PER_BOOKING);
+const oneOrMoreRooms = (b, ctx) => { if (!b.rooms && !b.roomType) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['roomType'], message: 'Choose a room type.' }); };
 
 /* ---------------- State & meta ---------------- */
 r.get('/state', wrap(async (req, res) => send(res, await buildState(req.user))));
@@ -60,29 +65,45 @@ r.get('/reservations', allowPage('reservations'),
   wrap(async (req, res) => send(res, (await reservations.list(req.validQuery)).map(x => vmReservation(x, true)))));
 r.get('/reservations/online-bookings', allowPage('reservations'), wrap(async (_req, res) => send(res, (await M.OnlineBooking.find({ status: 'Pending' }).sort({ checkIn: 1 })).map(json))));
 r.post('/reservations/online-bookings/:externalId/import', FRONT, validate(z.object({ externalId: z.string().regex(/^[A-Z]{2,4}-\d{3,10}$/) }), 'params'),
-  wrap(async (req, res) => send(res, vmReservation(await reservations.importOnline(req.user, req.params.externalId), true), 201)));
+  validate(z.object({ rooms: roomList(z.object({ roomType, roomNumber: roomNumber.optional() })).optional() })),
+  wrap(async (req, res) => send(res, vmReservation(await reservations.importOnline(req.user, req.params.externalId, req.body), true), 201)));
 r.get('/reservations/:ref', allowPage('reservations'), validate(refParam, 'params'), wrap(async (req, res) => {
   const x = await reservations.getByRef(req.params.ref);
   const txns = await M.Transaction.find({ reservation: x._id }).sort({ at: 1 });
   send(res, { ...vmReservation(x, true), charges: x.charges, statusHistory: x.statusHistory, transactions: txns.map(vmTxn) });
 }));
 r.post('/reservations', FRONT, validate(z.object({
-  guest: text(80, 2), contact: text(40, 7), checkIn: ymd, checkOut: ymd, roomType: z.enum(Object.keys(B.ROOM_TYPES)),
-  adults: z.number().int().min(1).max(10), kids: z.number().int().min(0).max(10), ...payment, clientRequestId
-})), wrap(async (req, res) => send(res, vmReservation(await reservations.createManual(req.user, req.body), true), 201)));
+  guest: text(80, 2), contact: text(40, 7), checkIn: ymd, checkOut: ymd, roomType: roomType.optional(),
+  rooms: roomList(z.object({ roomType, roomNumber: roomNumber.optional() })).optional(),
+  ...guests, ...payment, clientRequestId
+}).superRefine(oneOrMoreRooms)), wrap(async (req, res) => send(res, vmReservation(await reservations.createManual(req.user, req.body), true), 201)));
 r.patch('/reservations/:ref', FRONT, validate(refParam, 'params'), validate(z.object({
-  guest: text(80, 2).optional(), contact: text(40, 7).optional(), adults: z.number().int().min(1).max(10).optional(), kids: z.number().int().min(0).max(10).optional(), markReviewed: z.boolean().optional()
+  guest: text(80, 2).optional(), contact: text(40, 7).optional(), adults: guests.adults.optional(), kids: guests.kids.optional(), markReviewed: z.boolean().optional()
 }).strict()), wrap(async (req, res) => send(res, vmReservation(await reservations.updateDetails(req.user, req.params.ref, req.body), true))));
 r.post('/reservations/walk-in', FRONT, validate(z.object({
-  guest: text(80, 2), contact: text(40, 7), adults: z.number().int().min(1).max(10), kids: z.number().int().min(0).max(10),
-  roomType: z.enum(Object.keys(B.ROOM_TYPES)), roomNumber, nights: z.number().int().min(1).max(30), ...payment, clientRequestId
+  guest: text(80, 2), contact: text(40, 7), ...guests,
+  roomType: roomType.optional(), roomNumber: roomNumber.optional(), rooms: roomList(z.object({ roomType, roomNumber })).optional(),
+  nights: z.number().int().min(1).max(30), ...payment, clientRequestId
+}).superRefine((b, ctx) => {
+  oneOrMoreRooms(b, ctx);
+  if (!b.rooms && !b.roomNumber) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['roomNumber'], message: 'Choose an available room.' });
 })), wrap(async (req, res) => send(res, vmReservation(await reservations.walkIn(req.user, req.body), true), 201)));
 r.post('/reservations/:ref/check-in', FRONT, validate(refParam, 'params'), validate(z.object({
-  roomNumber, adults: z.number().int().min(1).max(10), kids: z.number().int().min(0).max(10), ...payment
+  roomNumber: roomNumber.optional(), rooms: roomList(z.object({ ref: refParam.shape.ref, roomNumber })).optional(), ...guests, ...payment
+}).superRefine((b, ctx) => {
+  if (!b.rooms && !b.roomNumber) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['roomNumber'], message: 'Choose a room.' });
 })), wrap(async (req, res) => send(res, vmReservation(await reservations.checkIn(req.user, req.params.ref, req.body), true))));
 r.post('/reservations/:ref/cancel', FRONT, validate(refParam, 'params'), validate(z.object({
   reason: text(200, 3), refund: pesos.default(0), method: method.optional()
 })), wrap(async (req, res) => send(res, vmReservation(await reservations.cancel(req.user, req.params.ref, req.body), true))));
+// Add a room to an existing booking / remove a room that has not checked in.
+r.post('/reservations/:ref/rooms', FRONT, validate(refParam, 'params'), validate(z.object({
+  roomType, roomNumber: roomNumber.optional(), adults: guests.adults.optional(), kids: guests.kids.optional(),
+  method: method.optional(), amount: pesos.default(0), clientRequestId
+})), wrap(async (req, res) => send(res, vmReservation(await reservations.addRoom(req.user, req.params.ref, req.body), true), 201)));
+r.post('/reservations/:ref/rooms/:roomRef/remove', FRONT, validate(z.object({ ref: refParam.shape.ref, roomRef: refParam.shape.ref }), 'params'), validate(z.object({
+  reason: text(200, 3), refund: pesos.default(0), method: method.optional(), adults: guests.adults.optional(), kids: guests.kids.optional()
+})), wrap(async (req, res) => send(res, vmReservation(await reservations.removeRoom(req.user, req.params.ref, req.params.roomRef, req.body), true))));
 r.post('/reservations/:ref/checkout/start', FRONT, validate(refParam, 'params'), validate(z.object({ ...payment, note: text(500).optional() })),
   wrap(async (req, res) => send(res, vmReservation(await reservations.startCheckout(req.user, req.params.ref, req.body), true))));
 r.post('/reservations/:ref/checkout/complete', FRONT, validate(refParam, 'params'), validate(z.object({ ...payment })),

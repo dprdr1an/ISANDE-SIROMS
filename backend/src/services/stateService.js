@@ -25,8 +25,11 @@ const vmIncident = i => ({
   description: i.description, qty: i.qty, cost: i.unitCost, total: incidentCost(i), photos: i.photos, remarks: i.remarks, status: i.status
 });
 
+/** Multi-room booking link (one stay record per room). Empty for single-room bookings. */
+const vmGroup = r => (r.group ? { groupId: String(r.group), groupRef: r.groupRef, groupIndex: r.groupIndex, groupSize: r.groupSize } : {});
+
 function vmReservation(r, full) {
-  const base = { id: String(r._id), ref: r.ref, guest: r.guest.name, room: r.roomNumber || '—', roomType: r.roomType, checkIn: r.checkIn, checkOut: r.checkOut, status: r.status, adults: r.adults, kids: r.kids };
+  const base = { id: String(r._id), ref: r.ref, guest: r.guest.name, room: r.roomNumber || '—', roomType: r.roomType, checkIn: r.checkIn, checkOut: r.checkOut, status: r.status, adults: r.adults, kids: r.kids, ...vmGroup(r) };
   if (!full) return base;
   return { ...base, contact: r.guest.contact, source: r.source, externalRef: r.externalRef, total: r.total, paid: r.amountPaid, inspectionId: r.inspection ? String(r.inspection) : null };
 }
@@ -42,7 +45,7 @@ function vmStay(r, insp, incidents, role) {
     inspectionId: insp ? String(insp._id) : null,
     incidents: has(role, 'maintenance') ? [] : incidents.map(vmIncident),
     inspBy: insp ? insp.inspectedByName : '', inspRemarks: insp ? insp.remarks : '', checkoutNote: r.checkoutNote,
-    reservationStatus: r.status
+    reservationStatus: r.status, ...vmGroup(r)
   };
 }
 
@@ -111,6 +114,10 @@ async function buildState(user) {
   // In-house stays are needed for room tiles even when the role has no reservation access.
   const missing = rooms.filter(r => r.currentReservation && !resById.has(String(r.currentReservation))).map(r => r.currentReservation);
   if (missing.length) (await M.Reservation.find({ _id: { $in: missing } })).forEach(r => resById.set(String(r._id), r));
+  // Ledger rows carry the reference of the room they were paid on; reports group them by booking.
+  const bookingKey = new Map([...resById.values()].map(r => [String(r._id), r.groupRef || r.ref]));
+  const txIds = [...new Set(txns.map(t => t.reservation && String(t.reservation)).filter(id => id && !bookingKey.has(id)))];
+  if (txIds.length) (await M.Reservation.find({ _id: { $in: txIds } }, { ref: 1, groupRef: 1 })).forEach(r => bookingKey.set(String(r._id), r.groupRef || r.ref));
   const inspByRes = new Map(inspections.map(i => [String(i.reservation), i]));
   const incById = new Map(incidents.map(i => [String(i._id), i]));
 
@@ -133,7 +140,7 @@ async function buildState(user) {
     me: { id: String(user._id), staffId: user.staffId, name: user.name, role, label: B.ROLE_LABELS[role], initials: user.initials },
     shift: { isTimedIn: !!shift, in: shift ? clockLabel(shift.timeIn) : '—' },
     meta: {
-      today: today(), timezone: env.APP_TIMEZONE, deposit: B.DEPOSIT, currency: B.CURRENCY, roomTypes: B.ROOM_TYPES,
+      today: today(), timezone: env.APP_TIMEZONE, deposit: B.DEPOSIT, currency: B.CURRENCY, roomTypes: B.ROOM_TYPES, maxRoomsPerBooking: B.MAX_ROOMS_PER_BOOKING,
       permissions: B.PAGE_PERMISSIONS, inspectChecks: B.INSPECT_CHECKS, checkoutChecks: B.CHECKOUT_INSPECT_CHECKS, repairChecks: B.REPAIR_CHECKS, requestCatalog: B.REQUEST_CATALOG,
       housekeepers: staffUsers.filter(u => u.role === 'housekeeper').map(u => ({ id: String(u._id), name: u.name })),
       technicians: staffUsers.filter(u => u.role === 'maintenance').map(u => ({ id: String(u._id), name: u.name }))
@@ -141,7 +148,7 @@ async function buildState(user) {
     rooms: roomVMs,
     reservations: want.reservations ? reservations.filter(r => fullRes || r.status === 'Checked Out').map(r => vmReservation(r, fullRes)) : [],
     incidents: want.incidents ? incidents.map(vmIncident) : [],
-    onlineBookings: online.map(b => ({ id: b.externalId, guest: b.guest, contact: b.contact, source: b.source, checkIn: b.checkIn, checkOut: b.checkOut, roomType: b.roomType, adults: b.adults, kids: b.kids, total: b.total, prepaid: b.prepaid })),
+    onlineBookings: online.map(b => ({ id: b.externalId, guest: b.guest, contact: b.contact, source: b.source, checkIn: b.checkIn, checkOut: b.checkOut, roomType: b.roomType, adults: b.adults, kids: b.kids, total: b.total, prepaid: b.prepaid, ...(b.rooms && b.rooms.length ? { rooms: b.rooms.map(x => ({ roomType: x.roomType, total: x.total })) } : {}) })),
     tasks: tasks.map(vmTask),
     tickets: tickets.map(vmTicket),
     guestRequests: requests.map(vmRequest),
@@ -149,7 +156,7 @@ async function buildState(user) {
     inventory: items.map(i => ({ id: String(i._id), item: i.name, category: i.category, stock: i.stock, reorder: i.reorderLevel, lastUpdated: isoLocal(i.lastUpdatedAt), lastBy: i.lastUpdatedByName })),
     inventoryLog: logs.map(l => ({ id: String(l._id), when: isoLocal(l.at), item: l.itemName, movement: l.movement, qty: l.qty, before: l.stockBefore, after: l.stockAfter, by: l.byName, reason: l.reason })),
     restockRequests: restock.map(r => ({ id: String(r._id), itemId: String(r.item), item: r.itemName, by: r.byName, when: isoLocal(r.requestedAt), note: r.note, status: r.status })),
-    transactions: txns.map(vmTxn),
+    transactions: txns.map(t => ({ ...vmTxn(t), booking: (t.reservation && bookingKey.get(String(t.reservation))) || t.bookingRef })),
     notifications: notifications.map(n => ({ id: String(n._id), title: n.title, text: n.text, roles: n.roles, unread: !n.readBy.some(id => String(id) === String(user._id)), when: isoLocal(n.createdAt) })),
     attendance
   };

@@ -325,6 +325,18 @@ input[type=checkbox],input[type=radio]{width:18px;height:18px;margin:0;accent-co
 .form-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--sp-4)}
 .form-grid .full,.form-grid .span-2{grid-column:1/-1}
 .form-grid.cols-3{grid-template-columns:repeat(3,minmax(0,1fr))}
+/* Multi-room bookings: one row per extra room (type · room · remove) */
+.room-row{margin-top:var(--sp-4);padding-top:var(--sp-4);border-top:1px dashed var(--border)}
+.room-row-remove{display:flex;align-items:flex-end}
+.room-rows-foot{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-top:var(--sp-4)}
+.form-grid.room-cols{grid-template-columns:minmax(0,3fr) minmax(0,2fr) 104px}
+/* Rooms of a booking in the details drawer: status and balance sit under the room name */
+.room-list .list-item{display:grid;grid-template-columns:40px minmax(0,1fr) auto;column-gap:12px;row-gap:6px;align-items:center}
+.room-list .list-item>.li-lead{grid-row:1/span 2;grid-column:1}
+.room-list .list-item>.li-main{grid-column:2;grid-row:1}
+.room-list .list-item>.li-meta{grid-column:2;grid-row:2;text-align:left;display:flex;flex-wrap:wrap;align-items:center;gap:6px;white-space:normal}
+.room-list .list-item>.li-meta small{display:inline}
+.room-list .list-item>.li-actions{grid-column:3;grid-row:1/span 2}
 .form-section{padding:var(--sp-5);border-top:1px solid var(--border-subtle)}
 .form-section:first-child{border-top:0}
 .form-section-title{display:flex;align-items:center;gap:8px;font-size:var(--fs-sm);font-weight:var(--fw-semibold);color:var(--text);margin-bottom:var(--sp-3)}
@@ -961,7 +973,7 @@ button.list-item:hover,.list-item.clickable:hover{background:var(--surface-soft)
   .kpis{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
   .kpi{padding:12px}
   .kpi-value{font-size:22px}
-  .form-grid,.form-grid.cols-3{grid-template-columns:minmax(0,1fr)}
+  .form-grid,.form-grid.cols-3,.form-grid.room-cols{grid-template-columns:minmax(0,1fr)}
   .facts{grid-template-columns:repeat(2,minmax(0,1fr))}
   .room-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
   .room-tile{min-height:104px;padding:12px 10px 10px}

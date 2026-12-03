@@ -36,6 +36,9 @@ const OnlineBookingSchema = new Schema({
   adults: { type: Number, required: true, min: 1 },
   kids: { type: Number, default: 0, min: 0 },
   total: money({ required: true, min: 0 }),
+  // Optional: the rooms a channel booked when it sends more than one (roomType above is the first).
+  // `total` per room is optional; without it the booking total is split by nightly rate at import.
+  rooms: { type: [{ _id: false, roomType: { type: String, enum: Object.keys(ROOM_TYPES), required: true }, total: { type: Number, min: 0 } }], default: undefined },
   prepaid: { type: Boolean, default: false },
   status: { type: String, enum: ['Pending', 'Imported'], default: 'Pending' },
   importedAs: { type: Schema.Types.ObjectId, ref: 'Reservation', default: null },

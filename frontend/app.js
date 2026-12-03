@@ -65,7 +65,7 @@ const canManageInventory=()=>['supervisor','manager'].includes(currentUser.role)
 
 /* ---------------- Business constants (overwritten from the server) ---------------- */
 const ROOM_TYPES={Standard:{beds:'2 single beds',cap:2,rate:1800},Family:{beds:'4 single beds',cap:4,rate:2600}};
-let DEPOSIT=1000;
+let DEPOSIT=1000,MAX_ROOMS=5;
 const housekeepers=[],technicians=[];          // staff names, from the server
 const staffIds={};                             // name → user id, for assignment requests
 const BOOKING_STATUSES=['Confirmed','Pending payment','Needs review','Checked in','Pending Room Inspection','Inspection Completed','Pending Damage Payment','Checked Out','Cancelled'];
@@ -92,6 +92,97 @@ const resBal=r=>(r.total||0)-(r.paid||0);
 const resFor=(ref,room)=>reservations.find(x=>x.ref===ref)||reservations.find(x=>x.room===room&&!['Checked Out','Cancelled'].includes(x.status));
 const incidentCost=inc=>inc.cost*(inc.category==='Missing Item'?inc.qty:1);
 
+/* Multi-room bookings. The server keeps one stay record per room (each with
+   its own room, occupancy, folio, deposit and checkout inspection), linked by
+   groupId / groupRef. `bookings` merges them back into one entry per booking
+   for the reservation list, check-in desk and booking details; single-room
+   reservations pass through unchanged. `reservations` stays per room. */
+const bookings=[];
+const PRE_ARRIVAL=['Confirmed','Pending payment','Needs review'];
+const STATUS_RANK=['Needs review','Pending payment','Confirmed','Checked in','Pending Room Inspection','Inspection Completed','Pending Damage Payment','Checked Out','Cancelled'];
+// A booking is as far along as its least advanced room (cancelled rooms aside).
+function bookingStatus(ms){
+ const live=ms.filter(m=>m.status!=='Cancelled');
+ return live.length?live.map(m=>m.status).sort((a,b)=>STATUS_RANK.indexOf(a)-STATUS_RANK.indexOf(b))[0]:'Cancelled';
+}
+function mergeBooking(all){
+ all.sort((a,b)=>(a.groupIndex||0)-(b.groupIndex||0));
+ // A room removed from a booking stays on file as Cancelled; a fully cancelled booking keeps its rooms on show.
+ const kept=all.filter(m=>m.status!=='Cancelled'),ms=kept.length?kept:all;
+ const p=ms[0],sum=k=>ms.reduce((a,m)=>a+(m[k]||0),0);
+ const assigned=ms.filter(m=>m.room&&m.room!=='—').map(m=>m.room);
+ return {...p,ref:p.groupRef||p.ref,isGroup:true,members:ms,removed:kept.length?all.filter(m=>m.status==='Cancelled'):[],
+   checkIn:ms.reduce((a,m)=>m.checkIn<a?m.checkIn:a,p.checkIn),checkOut:ms.reduce((a,m)=>m.checkOut>a?m.checkOut:a,p.checkOut),
+   room:assigned.length?assigned.join(' · '):'—',roomType:[...new Set(ms.map(m=>m.roomType))].join(' + '),
+   total:sum('total'),paid:sum('paid'),adults:sum('adults'),kids:sum('kids'),status:bookingStatus(ms)};
+}
+function buildBookings(){
+ const out=[],groups=new Map();
+ reservations.forEach(r=>{
+   if(!r.groupId){out.push(r);return;}
+   if(!groups.has(r.groupId)){const g=[];groups.set(r.groupId,g);out.push(g);}
+   groups.get(r.groupId).push(r);
+ });
+ replaceAll(bookings,out.map(x=>Array.isArray(x)?(x.length>1?mergeBooking(x):x[0]):x));
+}
+// The booking a reference belongs to (a booking ref or the ref of one of its rooms).
+const bookingOf=ref=>bookings.find(b=>b.ref===ref)||bookings.find(b=>b.members&&[...b.members,...(b.removed||[])].some(m=>m.ref===ref));
+const resLead=r=>r.isGroup?((r.members.find(m=>m.room&&m.room!=='—')||{}).room||'—'):(r.room&&r.room!=='—'?r.room:'—');
+const roomCount_=r=>r.isGroup?r.members.length:1;
+const roomsText=r=>r.isGroup?`${plural(r.members.length,'room')} · ${r.roomType}`:r.roomType;
+const roomsOf=list=>list.reduce((a,r)=>a+roomCount_(r),0);
+// Group bookings (two or more rooms) are marked wherever bookings are listed.
+const groupChip=r=>roomCount_(r)>1?chip(`Group · ${r.members.length} rooms`,'info',{sm:true}):'';
+/**
+ * Reservations in a report period, counted by booking: a multi-room booking is one
+ * reservation and each of its rooms is a room booked (same rules as the server's
+ * /api/reports/summary). Period: bookings with a stay in it (check-in on or before
+ * today, check-out on or after the first day); later arrivals are "upcoming".
+ */
+function bookingStats(days){
+ const from=isoDate(dayOff(-(days-1))),to=T;
+ const out={reservations:0,roomsBooked:0,groupReservations:0,roomsInGroups:0,upcoming:{reservations:0,rooms:0},bySource:{},list:[]};
+ bookings.forEach(b=>{
+   if(b.status==='Cancelled')return;
+   const n=roomCount_(b);
+   if(b.checkIn>to){out.upcoming.reservations++;out.upcoming.rooms+=n;return;}
+   if(b.checkOut<from)return;
+   out.reservations++;out.roomsBooked+=n;
+   if(n>1){out.groupReservations++;out.roomsInGroups+=n;}
+   const src=out.bySource[b.source]||(out.bySource[b.source]={reservations:0,rooms:0});src.reservations++;src.rooms+=n;
+   out.list.push(b);
+ });
+ return out;
+}
+// Ledger rows grouped by booking: every row belongs to one room, so to one booking — nothing is counted twice.
+function revenueByBooking(list){
+ const by=new Map();
+ list.forEach(t=>{
+   const k=t.booking||t.ref;
+   const e=by.get(k)||{ref:k,guest:t.guest,rows:0,collected:0,refunds:0,net:0};
+   e.rows++;e.net+=t.amount;
+   if(t.amount<0)e.refunds+=t.amount;else if(isCollected(t))e.collected+=t.amount;
+   by.set(k,e);
+ });
+ return [...by.values()].map(e=>{const b=bookingOf(e.ref);return {...e,rooms:b?roomCount_(b):1,source:b?b.source:''};}).sort((a,b)=>b.net-a.net);
+}
+const capOf=types=>types.reduce((a,t)=>a+((ROOM_TYPES[t]||{}).cap||0),0);
+/** Same split as the server: one adult per room first, then each room filled to capacity in order. */
+function splitGuests(adults,kids,types){
+ const out=types.map(()=>({adults:1,kids:0}));let a=adults-types.length,k=kids;
+ types.forEach((t,i)=>{const c=ROOM_TYPES[t].cap;const ma=Math.min(c-out[i].adults,a);out[i].adults+=ma;a-=ma;const mk=Math.min(c-out[i].adults,k);out[i].kids+=mk;k-=mk;});
+ return out;
+}
+/** Capacity check for a set of rooms: null when the guests fit, otherwise the reason (shown, and used to block submit). */
+function capacityProblem(adults,kids,types){
+ const ppl=adults+kids,cap=capOf(types);
+ if(ppl>cap)return {kind:'over',short:ppl-cap,text:types.length>1?`${ppl} guests don't fit: these ${types.length} rooms sleep ${cap}.`:`${ppl} guests exceed this room's capacity of ${cap}.`};
+ if(adults<types.length)return {kind:'adults',text:`Each room needs at least one adult: ${types.length} rooms, ${plural(adults,'adult')}.`};
+ return null;
+}
+// Room type for the next added room: a Family room when more than two guests still need beds.
+const nextRoomType=short=>short>ROOM_TYPES.Standard.cap?'Family':'Standard';
+
 const replaceAll=(arr,items)=>arr.splice(0,arr.length,...(items||[]));
 function replaceObj(target,src){Object.keys(target).forEach(k=>delete target[k]);Object.assign(target,src||{});}
 /** Copy a server snapshot into the mirrors. */
@@ -101,6 +192,7 @@ function applyState(s){
  if(m.timezone)HOTEL_TZ=m.timezone;
  if(m.roomTypes)replaceObj(ROOM_TYPES,m.roomTypes);
  if(m.deposit!=null)DEPOSIT=m.deposit;
+ if(m.maxRoomsPerBooking)MAX_ROOMS=m.maxRoomsPerBooking;
  if(m.permissions)replaceObj(permissions,m.permissions);
  if(m.inspectChecks)replaceAll(INSPECT_CHECKS,m.inspectChecks);
  if(m.checkoutChecks)replaceAll(CHECKOUT_INSPECT_CHECKS,m.checkoutChecks);
@@ -111,7 +203,7 @@ function applyState(s){
  replaceObj(staffIds,Object.fromEntries([...(m.housekeepers||[]),...(m.technicians||[])].map(u=>[u.name,u.id])));
  currentUser=s.me;
  isTimedIn=!!(s.shift&&s.shift.isTimedIn);shiftSince=(s.shift&&s.shift.in)||'—';
- replaceAll(rooms,s.rooms);replaceAll(reservations,s.reservations);replaceAll(incidents,s.incidents);
+ replaceAll(rooms,s.rooms);replaceAll(reservations,s.reservations);buildBookings();replaceAll(incidents,s.incidents);
  replaceAll(onlineBookings,s.onlineBookings);replaceAll(tasks,s.tasks);replaceAll(tickets,s.tickets);
  replaceAll(guestRequests,s.guestRequests);replaceAll(lostItems,s.lostItems);replaceAll(inventory,s.inventory);
  replaceAll(inventoryLog,s.inventoryLog);replaceAll(restockRequests,s.restockRequests);replaceAll(transactions,s.transactions);
@@ -154,15 +246,15 @@ async function act(run,o={}){
    ============================================================ */
 const roomCount=s=>rooms.filter(r=>r.status===s).length;
 const occupancyRate=()=>rooms.length?Math.round(roomCount('occupied')/rooms.length*100):0;
-const arrivalsToday=()=>reservations.filter(r=>r.checkIn===T&&['Confirmed','Pending payment','Needs review'].includes(r.status));
+const arrivalsToday=()=>bookings.filter(r=>r.checkIn===T&&['Confirmed','Pending payment','Needs review'].includes(r.status));
 // Bookings whose arrival date has passed but were never checked in (late arrivals or no-shows).
-const overdueArrivals=()=>reservations.filter(r=>r.checkIn<T&&['Confirmed','Pending payment','Needs review'].includes(r.status));
+const overdueArrivals=()=>bookings.filter(r=>r.checkIn<T&&['Confirmed','Pending payment','Needs review'].includes(r.status));
 const daysBetween=(a,b)=>Math.round((Date.parse(b+'T00:00:00Z')-Date.parse(a+'T00:00:00Z'))/864e5);
 // "1 day late", or a no-show note once the whole stay is in the past.
 const lateText=r=>r.checkOut<=T?`stay ended ${fmtDay(r.checkOut)} · possible no-show`:`${plural(daysBetween(r.checkIn,T),'day')} late`;
 const departuresToday=()=>rooms.filter(r=>r.stay&&r.stay.checkOut===T);
 // Pre-arrival bookings that still owe money (in-house balances are settled at checkout).
-const pendingPayments=()=>reservations.filter(r=>resBal(r)>0&&['Confirmed','Pending payment','Needs review'].includes(r.status));
+const pendingPayments=()=>bookings.filter(r=>resBal(r)>0&&['Confirmed','Pending payment','Needs review'].includes(r.status));
 const openTickets=()=>tickets.filter(t=>t.stage!=='resolved');
 const lowStock=()=>inventory.filter(i=>i.stock<=i.reorder);
 const myTasks=()=>tasks.filter(t=>t.staff===currentUser.name);
@@ -287,6 +379,7 @@ function roomStatusBar(){
 }
 function progressRow(label,val,total){const pct=total?Math.round(val/total*100):0;return `<div class="meter"><div class="meter-head"><span>${label}</span><span>${val} of ${total} · ${pct}%</span></div><div class="progress"><span style="width:${pct}%"></span></div></div>`;}
 function feed(items){return items.length?`<div class="timeline">${items.map(i=>`<div class="tl-item ${i.tone==='ok'?'done':i.tone==='warn'?'warn':''}"><span class="tl-dot"></span><div class="tl-body"><strong>${i.title}</strong><small>${i.text}${i.time?` · ${i.time}`:''}</small></div></div>`).join('')}</div>`:empty('Nothing recorded yet today.','',{compact:true});}
+const rows_=(...a)=>rows(...a);
 function rows(pairs,cls=''){return `<div class="rows ${cls}">${pairs.filter(Boolean).map(p=>`<div class="${p[2]||''}"><span>${p[0]}</span><strong>${p[1]}</strong></div>`).join('')}</div>`;}
 function kv(pairs){return `<dl class="kv">${pairs.filter(Boolean).map(p=>`<div class="${p[3]||''}"><dt>${p[0]}</dt><dd>${p[1]}${p[2]?`<small>${p[2]}</small>`:''}</dd></div>`).join('')}</dl>`;}
 
@@ -431,7 +524,7 @@ async function enterApp(){
 function leaveApp(message){
  closeAllOverlays();stopAutoRefresh();$('toastRegion').innerHTML='';
  currentUser=null;isTimedIn=false;
- [rooms,reservations,incidents,onlineBookings,tasks,tickets,guestRequests,lostItems,inventory,inventoryLog,restockRequests,transactions,notifications,attendance].forEach(a=>a.splice(0));
+ [rooms,reservations,bookings,incidents,onlineBookings,tasks,tickets,guestRequests,lostItems,inventory,inventoryLog,restockRequests,transactions,notifications,attendance].forEach(a=>a.splice(0));
  document.body.classList.remove('logged-in','nav-open');document.body.classList.add('logged-out');
  $('employeePassword').value='';closeNotifications();
  document.title='SIROMS · Siesta Spaces';
@@ -615,13 +708,13 @@ function fdDash(){
  const summary=`${plural(arr.length,'arrival')} and ${plural(dep.length,'departure')} today${attention?` · <span class="warn-text">${plural(attention,'booking')} need payment</span>`:''}${lateCount?` · <span class="warn-text">${plural(lateCount,'overdue arrival')}</span>`:''}.`;
  const head=dashHead(summary,`<button class="btn btn-secondary" data-desk-tab="walkinRegistration" type="button">${icon('user-plus','sm')}Walk-in</button><button class="btn btn-secondary" data-desk-tab="guestCheckout" type="button">${icon('door-out','sm')}Check-out desk</button>`);
  const k=kpis([
-   {label:"Today's arrivals",value:arr.length,sub:`${ready} ready · ${arr.length-ready} owe a balance`,icon:'door-in',attr:'data-desk-tab="reservationCheckin"'},
+   {label:"Today's arrivals",value:arr.length,sub:`${plural(roomsOf(arr),'room')} · ${ready} ready · ${arr.length-ready} owe a balance`,icon:'door-in',attr:'data-desk-tab="reservationCheckin"'},
    {label:'Departures today',value:dep.length,sub:`${dep.filter(r=>r.stay.inspStatus==='pending').length} being inspected · ${dep.filter(r=>r.stay.inspStatus==='done').length} ready to finish`,icon:'door-out',attr:'data-desk-tab="guestCheckout"'},
    {label:'Rooms available',value:avail.length,sub:`${avail.filter(r=>r.type==='Standard').length} Standard · ${avail.filter(r=>r.type==='Family').length} Family`,icon:'bed',attr:'data-go="rooms"'},
    {label:'Payments to settle',value:attention,sub:`${pend.length} before arrival · ${dmg.length} damage`,icon:'wallet',attn:attention>0}
  ]);
  const arrivals=card("Today's arrivals",'Expected check-ins for this shift',
-   arr.length?listOf(arr.map(r=>listItem({lead:r.room&&r.room!=='—'?r.room:'—',title:esc(r.guest),sub:`${r.ref} · ${r.roomType} · ${guestsText(r.adults,r.kids)}`,
+   arr.length?listOf(arr.map(r=>listItem({lead:resLead(r),title:esc(r.guest),sub:`${r.ref} · ${roomsText(r)} · ${guestsText(r.adults,r.kids)}`,
      meta:`${statusBadge(r.status)}<small>${resBal(r)>0?`<span class="warn-text">${money(resBal(r))} due</span>`:'<span class="ok-text">Fully paid</span>'}</small>`,
      actions:`<button class="btn btn-primary btn-sm" data-checkin-res="${r.ref}" type="button">Check in</button>`}))):empty('No arrivals scheduled for today.','',{compact:true,ok:true}),
    viewAll('reservations','All reservations'),{flush:arr.length>0,icon:'door-in',count:arr.length});
@@ -635,9 +728,9 @@ function fdDash(){
 
  const late=overdueArrivals();
  const actionItems=[
-   ...late.map(r=>listItem({lead:r.room&&r.room!=='—'?r.room:'—',leadTone:'warning',title:`${esc(r.guest)} · not checked in${resBal(r)>0?` · ${money(resBal(r))} due`:''}`,sub:`${r.ref} · expected ${fmtDay(r.checkIn)} · ${lateText(r)}`,actions:`<button class="btn btn-secondary btn-sm" data-checkin-res="${r.ref}" type="button">Check in</button>`})),
+   ...late.map(r=>listItem({lead:resLead(r),leadTone:'warning',title:`${esc(r.guest)} · not checked in${resBal(r)>0?` · ${money(resBal(r))} due`:''}`,sub:`${r.ref} · expected ${fmtDay(r.checkIn)} · ${lateText(r)}`,actions:`<button class="btn btn-secondary btn-sm" data-checkin-res="${r.ref}" type="button">Check in</button>`})),
    ...dmg.map(r=>{const rm=rooms.find(x=>x.n===r.room);const extra=rm&&rm.stay?depositMath(rm.stay).extra:0;return listItem({lead:r.room,leadTone:'danger',title:`${esc(r.guest)} · damage payment`,sub:`${money(extra)} above the deposit · checkout on hold`,actions:`<button class="btn btn-primary btn-sm" data-checkout-room="${r.room}" type="button">Settle</button>`});}),
-   ...pend.filter(r=>r.checkIn>=T).map(r=>listItem({lead:r.room&&r.room!=='—'?r.room:'—',leadTone:'warning',title:`${esc(r.guest)} · ${money(resBal(r))} due`,sub:`${r.ref} · arrives ${fmtDay(r.checkIn)}`,actions:`<button class="btn btn-secondary btn-sm" data-open-res="${r.ref}" type="button">Settle</button>`})),
+   ...pend.filter(r=>r.checkIn>=T).map(r=>listItem({lead:resLead(r),leadTone:'warning',title:`${esc(r.guest)} · ${money(resBal(r))} due`,sub:`${r.ref} · arrives ${fmtDay(r.checkIn)}`,actions:`<button class="btn btn-secondary btn-sm" data-open-res="${r.ref}" type="button">Settle</button>`})),
    ...insp.map(r=>listItem({lead:r.n,leadTone:'info',title:`${esc(r.stay.guest)} · inspection in progress`,sub:`${r.stay.ref} · housekeeping is checking the room`,actions:`<button class="btn btn-secondary btn-sm" data-open-inspection="${r.n}" type="button">View</button>`}))
  ];
  const attentionCard=card('Needs attention','Payments and checkouts waiting on the desk',
@@ -823,7 +916,13 @@ function mgDash(){
    viewAll('inventory','Inventory'),{flush:low.length>0,icon:'package'});
  const staff=card('Staff on shift','Current attendance',listOf(attendance.map(a=>listItem({lead:`<span class="avatar sm" style="width:100%;height:100%;border-radius:8px">${initials(a.name)}</span>`,title:a.name,sub:a.role,meta:`${chip(a.status,a.status==='On shift'?'success':'neutral',{dot:true})}<small>In ${a.in}${a.out&&a.out!=='—'?` · out ${a.out}`:''}</small>`}))),'',{flush:true,icon:'users'});
  const activity=card('Recent activity','Latest across the property',feed(recentActivity()),'',{icon:'history'});
- return head+k+`<div class="grid-main"><div class="stack">${revenue}${ops}</div><div class="stack">${status}${insp}</div></div>
+ // Bookings, not room records: a multi-room booking counts once; its rooms are counted separately.
+ const inHouseB=bookings.filter(b=>b.status==='Checked in'),arrB=arrivalsToday(),soon=bookings.filter(b=>PRE_ARRIVAL.includes(b.status)&&b.checkIn>T&&b.checkIn<=isoDate(dayOff(7)));
+ const resv=card('Reservations','Bookings and the rooms they hold',
+   rows([['Arriving today',`${arrB.length} · ${plural(roomsOf(arrB),'room')}`],['In house',`${inHouseB.length} · ${plural(roomsOf(inHouseB),'room')}`],
+     ['Group bookings in house',`${inHouseB.filter(b=>roomCount_(b)>1).length} · ${plural(roomsOf(inHouseB.filter(b=>roomCount_(b)>1)),'room')}`],
+     ['Arriving in the next 7 days',`${soon.length} · ${plural(roomsOf(soon),'room')}`]]),viewAll('reservations','Open'),{icon:'calendar'});
+ return head+k+`<div class="grid-main"><div class="stack">${revenue}${ops}</div><div class="stack">${resv}${status}${insp}</div></div>
    <div class="grid-3 section-gap">${hk}${mt}${req}</div>
    <div class="grid-2 section-gap">${dmg}${inv}</div>
    <div class="grid-2 section-gap">${staff}${activity}</div>`;
@@ -850,6 +949,9 @@ function revenueSeries(days){
 // The next step for a booking, limited to pages the user may open.
 function resPrimaryAction(r,size='btn-sm'){
  const s=r.status;
+ // Multi-room booking after check-in: each room checks out on its own, from the booking details.
+ if(r.isGroup&&!PRE_ARRIVAL.includes(s)&&!['Checked Out','Cancelled'].includes(s))
+   return size?`<button class="btn btn-secondary ${size}" data-view-res="${r.ref}" type="button">View rooms</button>`:'';
  if(['Confirmed','Pending payment','Needs review'].includes(s)&&can('checkin'))
    return `<button class="btn btn-primary ${size}" data-checkin-res="${r.ref}" type="button">${resBal(r)>0?'Collect & check in':'Check in'}</button>`;
  if(s==='Checked in'&&can('checkin'))return `<button class="btn btn-secondary ${size}" data-checkout-room="${r.room}" type="button">Check out</button>`;
@@ -860,38 +962,43 @@ function resPrimaryAction(r,size='btn-sm'){
 function renderReservations(){
  const q=($('reservationSearch').value||'').trim().toLowerCase();
  const sf=$('reservationStatusFilter').value,src=$('reservationSourceFilter').value;
- const sources=[...new Set(reservations.map(r=>r.source))];
+ const sources=[...new Set(bookings.map(r=>r.source))];
  if($('reservationSourceFilter').options.length!==sources.length+1){
    const keep=src;
    $('reservationSourceFilter').innerHTML='<option value="all">All sources</option>'+sources.map(s=>`<option>${s}</option>`).join('');
    $('reservationSourceFilter').value=sources.includes(keep)?keep:'all';
  }
  // Search matches guest name, reference, room number, and booking source.
- const statusOk=r=>sf==='all'||(sf==='_arrivals'?arrivalsToday().includes(r):sf==='_due'?resBal(r)>0&&!['Checked Out','Cancelled'].includes(r.status):r.status===sf);
- const list=reservations.filter(r=>{
-   const hay=`${r.guest} ${r.ref} ${r.room} ${r.source}`.toLowerCase();
+ const statusOk=r=>sf==='all'||(sf==='_arrivals'?arrivalsToday().includes(r):sf==='_due'?resBal(r)>0&&!['Checked Out','Cancelled'].includes(r.status):r.status===sf||(r.isGroup&&r.members.some(m=>m.status===sf)));
+ const list=bookings.filter(r=>{
+   const hay=`${r.guest} ${r.ref} ${r.room} ${r.source}${r.isGroup?' '+r.members.map(m=>`${m.ref} ${m.room}`).join(' '):''}`.toLowerCase();
    return (!q||hay.includes(q))&&statusOk(r)&&(src==='all'||r.source===src);
  });
- const due=reservations.filter(r=>resBal(r)>0&&!['Checked Out','Cancelled'].includes(r.status));
+ const due=bookings.filter(r=>resBal(r)>0&&!['Checked Out','Cancelled'].includes(r.status));
  $('reservationStats').innerHTML=statStrip([
-   {label:'Arriving today',value:arrivalsToday().length,sub:'expected check-ins',attr:'data-res-filter="_arrivals"',active:sf==='_arrivals'},
+   {label:'Arriving today',value:arrivalsToday().length,sub:`expected check-ins · ${plural(roomsOf(arrivalsToday()),'room')}`,attr:'data-res-filter="_arrivals"',active:sf==='_arrivals'},
    {label:'Balance due',value:due.length,sub:money(due.reduce((a,r)=>a+resBal(r),0))+' outstanding',attr:'data-res-filter="_due"',active:sf==='_due',attn:due.length>0},
-   {label:'Needs review',value:reservations.filter(r=>r.status==='Needs review').length,sub:'require staff action',attr:'data-res-filter="Needs review"',active:sf==='Needs review',attn:reservations.some(r=>r.status==='Needs review')},
-   {label:'In house',value:reservations.filter(r=>r.status==='Checked in').length,sub:'checked-in guests',attr:'data-res-filter="Checked in"',active:sf==='Checked in'},
+   {label:'Needs review',value:bookings.filter(r=>r.status==='Needs review').length,sub:'require staff action',attr:'data-res-filter="Needs review"',active:sf==='Needs review',attn:bookings.some(r=>r.status==='Needs review')},
+   {label:'In house',value:bookings.filter(r=>r.status==='Checked in').length,sub:`checked-in bookings · ${plural(roomsOf(bookings.filter(r=>r.status==='Checked in')),'room')}`,attr:'data-res-filter="Checked in"',active:sf==='Checked in'},
    {label:'Online bookings',value:onlineBookings.length,sub:onlineBookings.length?'waiting to import':'all imported',attr:can('checkin')?'data-dash-newres="1"':'',attn:onlineBookings.length>0}
  ]);
- $('reservationCount').textContent=`${list.length} of ${reservations.length}`;
+ $('reservationCount').textContent=`${list.length} of ${bookings.length}`;
  $('reservationTable').innerHTML=list.map(r=>{const n=nights(r.checkIn,r.checkOut);return `<tr class="clickable" data-view-res="${r.ref}" data-rowclick tabindex="0" aria-label="Open reservation ${r.ref} for ${esc(r.guest)}">
    <td class="primary-cell" data-label="Guest"><span class="cell-main">${esc(r.guest)}</span><small>${esc(r.contact)}</small></td>
-   <td data-label="Reference"><span class="ref">${r.ref}</span><small><span class="source-pill">${r.source}</span></small></td>
+   <td data-label="Reference"><span class="ref">${r.ref}</span><small><span class="source-pill">${r.source}</span> ${groupChip(r)}</small></td>
    <td data-label="Stay">${fmtDay(r.checkIn)} – ${fmtDay(r.checkOut)}<small>${plural(n,'night')}${['Confirmed','Pending payment','Needs review'].includes(r.status)?(r.checkIn===T?' · <span class="warn-text">arrives today</span>':r.checkIn<T?` · <span class="warn-text">not checked in · ${lateText(r)}</span>`:''):''}</small></td>
-   <td data-label="Room">${r.room==='—'?'<span class="text-3">Not assigned</span>':`<strong>${r.room}</strong>`}<small>${r.roomType}</small></td>
+   <td data-label="Room">${r.room==='—'?'<span class="text-3">Not assigned</span>':`<strong>${r.room}</strong>`}<small>${roomsText(r)}</small></td>
    <td data-label="Guests">${r.adults}A${r.kids?` · ${r.kids}C`:''}</td>
    <td class="num" data-label="Balance">${resBal(r)>0?`<span class="warn-text">${money(resBal(r))}</span>`:'<span class="ok-text">Paid</span>'}</td>
-   <td data-label="Status">${statusBadge(r.status)}</td>
+   <td data-label="Status">${statusBadge(r.status)}${r.isGroup?`<small>${groupProgress(r)}</small>`:''}</td>
    <td class="actions" data-label="">${resPrimaryAction(r)}</td>
  </tr>`;}).join('')||`<tr><td colspan="8" class="table-empty">${empty(q?`No reservations match “${esc(q)}”.`:'No reservations match these filters.','Try a guest name, reference, room number, or booking source.',{icon:'search'})}</td></tr>`;
  bindAll($('reservations'));
+}
+// "1 of 2 rooms checked out" once the rooms of a booking are at different stages.
+function groupProgress(r){
+ const out=r.members.filter(m=>m.status==='Checked Out').length,n=r.members.length;
+ return out&&out<n?`${out} of ${n} rooms checked out`:`${n} rooms`;
 }
 const statusHint=s=>['Confirmed','Checked in','Checked Out','Inspection Completed'].includes(s)?'View reservation':s==='Pending Room Inspection'?'Go to Room Inspections':'Go to Front Desk';
 
@@ -899,24 +1006,158 @@ const statusHint=s=>['Confirmed','Checked in','Checked Out','Inspection Complete
 const LIFECYCLE=['Confirmed','Checked in','Pending Room Inspection','Inspection Completed','Checked Out'];
 function showReceipt(r){
  if(!r)return;
- const n=nights(r.checkIn,r.checkOut);
+ const n=nights(r.checkIn,r.checkOut),ms=r.isGroup?r.members:null;
  const idx=r.status==='Pending Damage Payment'?3:['Pending payment','Needs review'].includes(r.status)?0:LIFECYCLE.indexOf(r.status);
- const tx=transactions.filter(t=>t.ref===r.ref);
+ const refs=ms?ms.map(m=>m.ref):[r.ref];
+ const tx=transactions.filter(t=>refs.includes(t.ref));
  const stage=`<ol class="stepper" style="padding:0;border:0">${LIFECYCLE.map((s,i)=>{const label=i===0?'Booked':i===1?'In house':i===2?'Inspection':i===3?(r.status==='Pending Damage Payment'?'Damage payment':'Inspected'):'Checked out';const cls=i<idx||r.status==='Checked Out'?'done':i===idx?(['Pending payment','Needs review','Pending Damage Payment','Pending Room Inspection'].includes(r.status)?'waiting':'current'):'';return `<li class="step ${cls}"><span class="step-dot">${cls==='done'?icon('check'):i+1}</span>${label}</li>`;}).join('')}</ol>`;
+ // Every room of the booking with its own guests, status, balance and next step; Add room / Remove room.
+ const edit=roomEditMode(r),list=ms||[r];
+ const canRemove=m=>edit==='pre'&&list.length>1&&PRE_ARRIVAL.includes(m.status);
+ const addBtn=edit?`<button class="btn btn-secondary btn-sm" data-add-room="${r.ref}" type="button">${icon('plus','sm')}Add room</button>`:'';
+ const removedList=(r.removed||[]).length?`<p class="field-hint mt-4">Removed from this booking: ${r.removed.map(m=>`${m.room&&m.room!=='—'?`Room ${m.room}`:m.roomType} (${m.ref})`).join(', ')}. Kept on file as Cancelled with its payments.</p>`:'';
+ const roomList=(ms||edit)?`<section class="drawer-section"><h3>${icon('bed','sm')}${ms?'Rooms in this booking':'Room'}<span class="grow"></span>${addBtn}</h3>
+   <p class="field-hint" style="margin:-4px 0 10px">${guestsText(r.adults,r.kids)} · ${plural(list.length,'room')} sleep${list.length>1?'':'s'} ${capOf(list.map(m=>m.roomType))}</p><div class="card flush room-list">${listOf(list.map((m,i)=>listItem({
+   lead:m.room&&m.room!=='—'?m.room:i+1,
+   title:m.room&&m.room!=='—'?`Room ${m.room} · ${m.roomType}`:`${list.length>1?`Room ${i+1}`:'Room'} · ${m.roomType} <span class="text-3">· assigned at check-in</span>`,
+   sub:`${m.ref} · ${guestsText(m.adults,m.kids)} · sleeps ${ROOM_TYPES[m.roomType].cap}${m.total!=null?` · ${money(m.total)}`:''}`,
+   meta:`${statusBadge(m.status)}${resBal(m)>0&&!['Checked Out','Cancelled'].includes(m.status)?`<small class="warn-text">${money(resBal(m))} due</small>`:''}`,
+   actions:PRE_ARRIVAL.includes(m.status)?(canRemove(m)?`<button class="btn btn-ghost btn-sm danger-text" data-remove-room="${m.ref}" data-booking="${r.ref}" type="button">Remove</button>`:''):(ms?resPrimaryAction(m):'')})))}</div>${removedList}</section>`:'';
  const body=`
    <section class="drawer-section"><h3>${icon('clock','sm')}Progress</h3>${stage}</section>
    <section class="drawer-section"><h3>${icon('calendar','sm')}Stay</h3>${kv([
      ['Check-in',fmtDay(r.checkIn)],['Check-out',fmtDay(r.checkOut)],
      ['Nights',n],['Guests',guestsText(r.adults,r.kids)],
-     ['Room',r.room==='—'?'Assigned at check-in':`Room ${r.room}`,`${r.roomType} · ${ROOM_TYPES[r.roomType].beds}`],['Contact',esc(r.contact)]
+     ms?['Rooms',plural(ms.length,'room'),`${r.roomType} · sleeps ${capOf(ms.map(m=>m.roomType))}`]:['Room',r.room==='—'?'Assigned at check-in':`Room ${r.room}`,`${r.roomType} · ${ROOM_TYPES[r.roomType].beds}`],['Contact',esc(r.contact)]
    ])}</section>
+   ${roomList}
    <section class="drawer-section"><h3>${icon('wallet','sm')}Payment</h3>${rows([['Total charge',money(r.total)],['Amount paid',money(r.paid)],['Balance',`<span class="${resBal(r)>0?'warn-text':'ok-text'}">${money(resBal(r))}</span>`,'total']])}
      ${resBal(r)>0&&['Confirmed','Pending payment','Needs review'].includes(r.status)?`<div class="callout warning mt-4">${icon('alert-circle','sm')}<span>Balance must be settled before check-in.</span></div>`:''}
    </section>
-   ${tx.length?`<section class="drawer-section"><h3>${icon('card','sm')}Transactions</h3>${rows(tx.map(t=>[`${t.type} · ${t.method}<small class="cell-sub">${fmtDT(t.when)} · ${esc(t.staff)}</small>`,`<span class="${t.amount<0?'danger-text':''}">${money(t.amount)}</span>`]))}</section>`:''}`;
- openDrawer({eyebrow:`${r.ref} · ${r.source}`,title:r.guest,meta:`${statusBadge(r.status)}${resBal(r)>0?chip(`${money(resBal(r))} due`,'warning'):''}`,body,foot:resPrimaryAction(r,'')});
+   ${tx.length?`<section class="drawer-section"><h3>${icon('card','sm')}Transactions</h3>${rows(tx.map(t=>[`${t.type} · ${t.method}${ms?` · ${t.room&&t.room!=='—'?`Room ${t.room}`:t.ref}`:''}<small class="cell-sub">${fmtDT(t.when)} · ${esc(t.staff)}</small>`,`<span class="${t.amount<0?'danger-text':''}">${money(t.amount)}</span>`]))}</section>`:''}`;
+ openDrawer({eyebrow:`${r.ref} · ${r.source}${ms?` · ${plural(ms.length,'room')}`:''}`,title:r.guest,meta:`${statusBadge(r.status)}${groupChip(r)}${resBal(r)>0?chip(`${money(resBal(r))} due`,'warning'):''}`,body,foot:resPrimaryAction(r,'')});
 }
-function viewReservation(ref){showReceipt(reservations.find(r=>r.ref===ref));}
+/* ---- Add or remove a room on an existing booking (front desk) ----
+   Before check-in a room joins the booking for its dates; while guests are in house a room
+   is checked in now for the nights left (charge + deposit collected, as for a walk-in).
+   Only rooms that have not checked in can be removed, and the remaining rooms must still
+   sleep every guest. Nothing creates a second booking. */
+function roomEditMode(r){
+ if(!can('checkin')||!r)return null;
+ const ms=r.isGroup?r.members:[r];
+ if(r.status==='Cancelled'||ms.length>=MAX_ROOMS)return null;
+ if(ms.every(m=>PRE_ARRIVAL.includes(m.status)))return 'pre';
+ if(ms.some(m=>m.status==='Checked in')&&!ms.some(m=>PRE_ARRIVAL.includes(m.status))&&r.checkOut>T)return 'inhouse';
+ return null;
+}
+function openAddRoom(ref){
+ const r=bookingOf(ref)||reservations.find(x=>x.ref===ref);const mode=roomEditMode(r);
+ if(!mode)return warn('Rooms can only be added before check-in or while the guests are in house.');
+ closeDrawer();
+ const ms=r.isGroup?r.members:[r],pre=mode==='pre',start=pre?r.checkIn:T,n=nights(start,r.checkOut);
+ const minimum=pre&&r.source==='Front Desk';
+ $('modalTitle').textContent=`Add a room to ${r.ref}`;
+ $('modalDesc').textContent=pre?`${r.guest} · ${fmtDay(r.checkIn)} – ${fmtDay(r.checkOut)}. The room joins this booking; nothing else is duplicated.`:`${r.guest} is in house. The new room is checked in now for the ${plural(n,'night')} left; its charge and security deposit are collected now.`;
+ $('modalDesc').classList.remove('hidden');
+ $('modalContent').innerHTML=`<form class="form-grid" id="addRoomForm" novalidate>
+   <label>Room type<select id="arType">${roomTypeOptions('Standard')}</select></label>
+   <label><span>${pre?'Room <span class="field-hint">Optional</span>':'Available room'}</span><select id="arRoom"></select></label>
+   <label>${pre?'Adults in the booking':'Adults in the new room'}<input type="number" id="arAdults" min="${pre?ms.length+1:1}" value="${pre?r.adults:1}"></label>
+   <label>${pre?'Children in the booking':'Children in the new room'}<input type="number" id="arKids" min="0" value="${pre?r.kids:0}"></label>
+   <label>Payment method<select id="arMethod"><option>Cash</option><option>Card</option><option>GCash</option><option>Maya</option><option>Bank transfer</option></select></label>
+   <label>Amount received <span class="field-hint" id="arPaidHint"></span><div class="input-group"><input type="number" id="arPaid" min="0" step="50" value="0" inputmode="decimal"><button type="button" class="btn btn-secondary" id="arFill">Full amount</button></div></label>
+   <div class="full" id="arBill"></div>
+   <div class="full modal-foot" style="margin:4px -24px -20px"><button class="btn btn-secondary" type="button" data-close="modalBackdrop">Cancel</button><button class="btn btn-primary" type="submit" id="arSubmit">Add room</button></div>
+ </form>`;
+ openBackdrop('modalBackdrop');
+ $('modalContent').querySelector('[data-close]').onclick=()=>closeBackdrop('modalBackdrop');
+ const mine=new Set(ms.map(m=>m.room));
+ const refreshRooms=()=>{
+   const type=$('arType').value,prev=$('arRoom').value;
+   const free=rooms.filter(rm=>rm.type===type&&!mine.has(rm.n)&&(pre?roomFreeFor(rm,start,r.checkOut):rm.status==='available'&&!heldByOther(rm.n,{...r,checkIn:start})));
+   $('arRoom').innerHTML=(pre?'<option value="">Assign at check-in</option>':'')+free.map(rm=>`<option value="${rm.n}">Room ${rm.n}</option>`).join('')||`<option value="">No ${type} room is free</option>`;
+   if(free.some(rm=>rm.n===prev))$('arRoom').value=prev;
+ };
+ const calc=()=>{
+   const type=$('arType').value,charge=ROOM_TYPES[type].rate*n,paid=+$('arPaid').value||0;
+   const a=+$('arAdults').value||0,k=+$('arKids').value||0;
+   const prob=pre?capacityProblem(a,k,[...ms.map(m=>m.roomType),type]):capacityProblem(a,k,[type]);
+   const due=pre?charge:charge+DEPOSIT,min=pre?(minimum?Math.min(DEPOSIT,charge):0):due;
+   const newTotal=r.total+charge,newPaid=r.paid+(pre?paid:charge);
+   $('arPaidHint').textContent=pre?(minimum?`At least the ${money(min)} deposit`:'Optional — the rest is due at check-in'):`Room charge + ${money(DEPOSIT)} deposit`;
+   $('arFill').textContent=`Full amount ${money(due)}`;
+   setHTML($('arBill'),`<div class="deposit"><div class="deposit-head">${icon('file','sm')}Updated booking</div>${rows_([
+     [`Current ${plural(ms.length,'room')}`,money(r.total)],
+     [`New ${type} room <small class="cell-sub">${money(ROOM_TYPES[type].rate)} × ${plural(n,'night')}${pre?'':' · from today'}</small>`,money(charge)],
+     ['New total charges',money(newTotal),'total'],
+     ...(pre?[]:[[`Security deposit for the new room <small class="cell-sub">Refunded after its checkout inspection</small>`,money(DEPOSIT)]]),
+     ['Paid so far',money(r.paid)],[pre?'Received now':'Collected now (charge + deposit)',money(paid)],
+   ])}<div class="deposit-outcome ${newTotal-newPaid>0?'owed':'refund'}"><span>${newTotal-newPaid>0?'Booking balance after this change':'Booking fully paid'}</span><strong>${money(Math.max(0,newTotal-newPaid))}</strong></div></div>
+   <p class="field-hint mt-4">${plural(ms.length+1,'room')} sleep ${capOf([...ms.map(m=>m.roomType),type])} · ${pre?`${plural(a+k,'guest')} in the booking`:`${plural(r.adults+r.kids+a+k,'guest')} in house after this`}</p>
+   ${prob?`<div class="callout warning mt-4">${icon('alert-circle','sm')}<span>${prob.text}</span></div>`:''}`);
+   const btn=$('arSubmit'),bad=prob||(!pre&&!$('arRoom').value)||paid<min||paid>due;
+   btn.disabled=!!bad;
+   btn.textContent=prob?(prob.kind==='over'?'Guests exceed room capacity':'Each room needs an adult'):!pre&&!$('arRoom').value?'Choose an available room':paid<min?`Collect ${money(min-paid)} more`:paid>due?`More than the ${money(due)} due`:pre?'Add room':`Collect ${money(due)} & check in`;
+   return {type,paid,a,k,prob,due,min};
+ };
+ $('arType').onchange=()=>{refreshRooms();calc();};
+ ['arRoom','arPaid','arAdults','arKids'].forEach(id=>$(id).oninput=$(id).onchange=calc);
+ $('arFill').onclick=()=>{$('arPaid').value=calc().due;calc();};
+ refreshRooms();calc();
+ $('addRoomForm').onsubmit=async e=>{
+   e.preventDefault();
+   const c=calc();if($('arSubmit').disabled)return warn($('arSubmit').textContent);
+   const form=e.target;form.dataset.rid=form.dataset.rid||API.newRequestId();
+   const body={roomType:c.type,adults:c.a,kids:c.k,amount:c.paid,clientRequestId:form.dataset.rid};
+   if($('arRoom').value)body.roomNumber=$('arRoom').value;if(c.paid>0)body.method=$('arMethod').value;
+   const ok=await act(()=>API.post(`/api/reservations/${encodeURIComponent(r.ref)}/rooms`,body),
+     {button:$('arSubmit'),success:x=>`${x.room&&x.room!=='—'?`Room ${x.room}`:`A ${c.type} room`} added to ${r.ref}${pre?'':' and checked in'}.`});
+   if(ok){closeBackdrop('modalBackdrop');setTimeout(()=>viewReservation(r.ref),50);}
+ };
+}
+async function removeRoomFlow(bookingRef,roomRef){
+ const r=bookingOf(bookingRef);if(!r||!r.isGroup)return;
+ const m=r.members.find(x=>x.ref===roomRef);if(!m)return;
+ const rest=r.members.filter(x=>x!==m),cap=capOf(rest.map(x=>x.roomType));
+ const paid=m.paid||0,owed=rest.reduce((a,x)=>a+Math.max(0,resBal(x)),0),minRefund=Math.max(0,paid-owed);
+ const name=m.room&&m.room!=='—'?`Room ${m.room}`:`the ${m.roomType} room`;
+ const pending=confirmDialog({title:`Remove ${name} from ${r.ref}?`,
+   body:`<p>${name.charAt(0).toUpperCase()+name.slice(1)} (${m.ref}) leaves the booking. It stays on file as Cancelled with its payments.</p>
+   ${rows_([['This room’s charge',money(m.total)],['Paid for this room',money(paid)],['Other rooms still owe',money(owed)]])}
+   <div class="form-grid mt-4">
+     <label class="field"><span class="field-label">Adults in the booking</span><input id="rmAdults" type="number" min="${rest.length}" value="${r.adults}"></label>
+     <label class="field"><span class="field-label">Children in the booking</span><input id="rmKids" type="number" min="0" value="${r.kids}"></label>
+   </div>
+   <p class="field-hint mt-4" id="rmCap"></p>
+   ${paid>0?`<div class="form-grid mt-4">
+     <label class="field"><span class="field-label">Refund to guest <span class="field-hint">${money(minRefund)} to ${money(paid)}</span></span><input id="rmRefund" type="number" min="${minRefund}" max="${paid}" step="50" value="${minRefund}" inputmode="decimal"></label>
+     <label class="field"><span class="field-label">Refund method</span><select id="rmMethod"><option>Cash</option><option>Card</option><option>GCash</option><option>Maya</option><option>Bank transfer</option></select></label>
+   </div><p class="field-hint mt-4" id="rmMoney"></p>`:''}
+   <label class="field mt-4"><span class="field-label">Reason</span><input id="rmReason" maxlength="150" value="Room no longer needed"></label>`,
+   confirmLabel:'Remove room',cancelLabel:'Keep room',danger:true,focus:'rmReason',
+   validate:()=>{
+     const a=+$('rmAdults').value||0,k=+$('rmKids').value||0;
+     if(a+k>cap){warn(`The remaining ${plural(rest.length,'room')} sleep ${cap}. Lower the guest count or keep the room.`);$('rmAdults').focus();return false;}
+     if(a<rest.length){warn(`Each room needs at least one adult.`);$('rmAdults').focus();return false;}
+     if(($('rmReason').value||'').trim().length<3){warn('Give a reason for removing the room.');$('rmReason').focus();return false;}
+     if(paid>0){const n=Number($('rmRefund').value);if(!Number.isInteger(n)||n<minRefund||n>paid){warn(`Enter a whole-peso refund from ${money(minRefund)} to ${money(paid)}.`);$('rmRefund').focus();return false;}}
+     return true;
+   }});
+ const upd=()=>{
+   const a=+$('rmAdults').value||0,k=+$('rmKids').value||0;
+   $('rmCap').innerHTML=`${plural(rest.length,'room')} left · sleep${rest.length>1?'':'s'} ${cap} · ${plural(a+k,'guest')}${a+k>cap?' <span class="warn-text">— too many guests for the remaining rooms</span>':''}`;
+   if(paid>0){const ref_=Number($('rmRefund').value)||0;$('rmMoney').innerHTML=`${money(ref_)} back to the guest · ${money(Math.max(0,paid-ref_))} moved to the other rooms. New booking total ${money(r.total-m.total)} · balance ${money(Math.max(0,(r.total-m.total)-(r.paid-ref_)))}.`;}
+ };
+ ['rmAdults','rmKids','rmRefund'].forEach(id=>{if($(id))$(id).oninput=upd;});upd();
+ if(!await pending)return;
+ const body={reason:$('rmReason').value.trim(),adults:+$('rmAdults').value,kids:+$('rmKids').value};
+ if(paid>0){body.refund=Number($('rmRefund').value);if(body.refund>0)body.method=$('rmMethod').value;}
+ closeDrawer();
+ const ok=await act(()=>API.post(`/api/reservations/${encodeURIComponent(r.ref)}/rooms/${encodeURIComponent(m.ref)}/remove`,body),
+   {success:`${name.charAt(0).toUpperCase()+name.slice(1)} removed from ${r.ref}${body.refund?` · ${money(body.refund)} refunded`:''}.`});
+ if(ok)setTimeout(()=>viewReservation(r.ref),50);
+}
+function viewReservation(ref){showReceipt(bookingOf(ref)||reservations.find(r=>r.ref===ref));}
 
 /* ============================================================
    CONTEXT-PRESERVING NAVIGATION
@@ -934,6 +1175,7 @@ function openDeskTab(which){
 }
 // Open the check-in desk with a specific reservation already selected.
 function openCheckinFor(ref,msg){
+ const b=bookingOf(ref);if(b)ref=b.ref;         // a room of a multi-room booking opens the whole booking
  go('checkin');
  setTimeout(()=>{
    selectTransactionTab('reservationCheckin');
@@ -958,13 +1200,15 @@ function openWalkinFor(roomNo){
  setTimeout(()=>{
    selectTransactionTab('walkinRegistration');
    const r=rooms.find(x=>x.n===roomNo);
-   if(r&&r.status==='available'){$('walkinType').value=r.type;refreshWalkinRooms();$('walkinRoom').value=roomNo;updateWalkinSummary();}
+   if(r&&r.status==='available'){$('walkinType').value=r.type;refreshWalkinRooms();$('walkinRoom').value=roomNo;refreshWalkinRooms();updateWalkinSummary();}
    $('walkinGuest').focus();
  },60);
 }
 // Route a reservation to wherever its current status needs attention.
 function openReservationContext(ref){
- const r=reservations.find(x=>x.ref===ref);if(!r)return;
+ const r=bookingOf(ref)||reservations.find(x=>x.ref===ref);if(!r)return;
+ // Rooms of a multi-room booking check out one by one: show them all.
+ if(r.isGroup&&!PRE_ARRIVAL.includes(r.status))return showReceipt(r);
  if(r.status==='Pending Room Inspection')return openInspectionFor(r.room,`Room ${r.room} is waiting for a checkout inspection.`);
  if(r.status==='Inspection Completed'||r.status==='Pending Damage Payment')
    return openCheckoutFor(r.room,`${r.guest}: review the inspection and finalise checkout.`);
@@ -1009,31 +1253,107 @@ function openReservationModal(){
  });
  onlineTab();
 }
+// The rooms a channel booked (several when it sends a room list) and each room's price:
+// the per-room totals it sent, or the total split by nightly rate (same as the server).
+const channelRooms=b=>b.rooms&&b.rooms.length?b.rooms:[{roomType:b.roomType,total:b.total}];
+function channelPrices(booked,total){
+ if(booked.length===1)return [total];
+ if(booked.every(x=>x.total>0)&&booked.reduce((a,x)=>a+x.total,0)===total)return booked.map(x=>x.total);
+ const rates=booked.map(x=>ROOM_TYPES[x.roomType].rate),all=rates.reduce((a,x)=>a+x,0);
+ const out=rates.map(x=>Math.round(total*x/all));out[out.length-1]=total-out.slice(0,-1).reduce((a,x)=>a+x,0);return out;
+}
 function onlineTab(){
  const body=$('resTabBody');
  if(!onlineBookings.length){body.innerHTML=empty('All online bookings have been imported.','New bookings from connected sites will appear here.',{ok:true});return;}
- body.innerHTML=`<div class="card flush">${listOf(onlineBookings.map((b,i)=>listItem({lead:initials(b.guest),title:`${esc(b.guest)} <span class="source-pill" style="margin-left:6px">${b.source}</span>`,
-   sub:`${fmtDay(b.checkIn)} – ${fmtDay(b.checkOut)} · ${b.roomType} · ${b.adults}A${b.kids?` ${b.kids}C`:''} · ${money(b.total)} · ${b.id}`,
-   meta:b.prepaid?chip('Prepaid online','success',{dot:true}):chip('Pay at hotel','warning',{dot:true}),
-   actions:`<button class="btn btn-secondary btn-sm" data-review="${i}" type="button">Review</button><button class="btn btn-primary btn-sm" data-import="${i}" type="button">Import</button>`})))}</div>`;
+ body.innerHTML=`<div class="card flush">${listOf(onlineBookings.map((b,i)=>{
+   const booked=channelRooms(b),cap=capOf(booked.map(x=>x.roomType)),ppl=b.adults+b.kids;
+   return listItem({lead:initials(b.guest),title:`${esc(b.guest)} <span class="source-pill" style="margin-left:6px">${b.source}</span>`,
+   sub:`${fmtDay(b.checkIn)} – ${fmtDay(b.checkOut)} · ${booked.length>1?`${booked.length} rooms (${booked.map(x=>x.roomType).join(' + ')})`:b.roomType} · ${b.adults}A${b.kids?` ${b.kids}C`:''} · ${money(b.total)} · ${b.id}`,
+   meta:`${b.prepaid?chip('Prepaid online','success',{dot:true}):chip('Pay at hotel','warning',{dot:true})}${ppl>cap?`<small class="warn-text">${ppl} guests · rooms sleep ${cap}</small>`:''}`,
+   actions:ppl>cap?`<button class="btn btn-primary btn-sm" data-review="${i}" type="button">Assign rooms</button>`:`<button class="btn btn-secondary btn-sm" data-review="${i}" type="button">Review</button><button class="btn btn-primary btn-sm" data-import="${i}" type="button">Import</button>`});}))}</div>`;
  document.querySelectorAll('[data-import]').forEach(b=>b.onclick=()=>importBooking(+b.dataset.import,b));
  document.querySelectorAll('[data-review]').forEach(b=>b.onclick=()=>reviewBooking(+b.dataset.review));
 }
+/* Review an online booking before import. The rooms the channel booked keep their type and
+   price; staff can assign room numbers and add rooms (hotel rate, due at check-in) when the
+   guests need more beds. The booking is imported as one reservation. */
 function reviewBooking(i){
- const b=onlineBookings[i];
+ const b=onlineBookings[i],booked=channelRooms(b),prices=channelPrices(booked,b.total),n=nights(b.checkIn,b.checkOut);
  $('resTabBody').innerHTML=`${kv([
    ['Guest',esc(b.guest),esc(b.contact)],['Source',b.source,b.id],
-   ['Stay',`${fmtDay(b.checkIn)} – ${fmtDay(b.checkOut)}`,plural(nights(b.checkIn,b.checkOut),'night')],['Room type',b.roomType,ROOM_TYPES[b.roomType].beds],
+   ['Stay',`${fmtDay(b.checkIn)} – ${fmtDay(b.checkOut)}`,plural(n,'night')],['Booked',booked.length>1?plural(booked.length,'room'):b.roomType,booked.map(x=>`${x.roomType} · ${ROOM_TYPES[x.roomType].beds}`).join(' + ')],
    ['Guests',guestsText(b.adults,b.kids)],['Total',money(b.total),b.prepaid?'Prepaid':'Collect on arrival']
  ])}
+ <p class="form-section-title mt-4">${icon('bed','sm')}Rooms <span class="field-hint">Room numbers are optional; they can also be assigned at check-in.</span></p>
+ <div id="impRooms"></div>
+ <div class="room-rows-foot"><button type="button" class="btn btn-secondary btn-sm" id="impAddRoom">${icon('plus','sm')}Add another room</button><span class="field-hint" id="impCapHint" aria-live="polite"></span></div>
+ <div class="mt-4" id="impBill"></div>
  <div class="modal-foot" style="margin:20px -24px -20px"><button class="btn btn-secondary" id="backOnline" type="button">${icon('chevron-left','sm')}Back</button><button class="btn btn-primary" id="confirmImport" type="button">Confirm and import</button></div>`;
+ const box=$('impRooms');
+ const rowHTML=(k,type)=>`<div class="form-grid room-cols${k?' room-row':''}" data-imp-row data-channel="${k<booked.length?1:0}">
+   ${k<booked.length?`<label><span>Room ${k+1} · booked on ${esc(b.source)}</span><input value="${type} · ${money(prices[k])}" disabled data-imptype-fixed="${type}"></label>`:`<label><span>Room ${k+1} type</span><select data-imptype>${roomTypeOptions(type)}</select></label>`}
+   <label><span>Room <span class="field-hint">Optional</span></span><select data-improom></select></label>
+   <div class="room-row-remove">${k<booked.length?'':`<button type="button" class="btn btn-ghost btn-sm danger-text" data-imp-remove>${icon('x','sm')}Remove</button>`}</div></div>`;
+ box.innerHTML=booked.map((x,k)=>rowHTML(k,x.roomType)).join('');
+ const rows=()=>[...box.querySelectorAll('[data-imp-row]')];
+ const typeOf=row=>row.querySelector('[data-imptype]')?row.querySelector('[data-imptype]').value:row.querySelector('[data-imptype-fixed]').dataset.imptypeFixed;
+ const refresh=()=>{
+   const rs=rows(),chosen=[];
+   rs.forEach(row=>{const sel=row.querySelector('[data-improom]'),prev=sel.value;row.free=rooms.filter(rm=>rm.type===typeOf(row)&&roomFreeFor(rm,b.checkIn,b.checkOut));chosen.push(prev&&row.free.some(rm=>rm.n===prev)&&!chosen.includes(prev)?prev:'');});
+   rs.forEach((row,k)=>{
+     const sel=row.querySelector('[data-improom]'),others=new Set(chosen.filter((x,j)=>j!==k&&x));
+     sel.innerHTML=`<option value="">Assign at check-in</option>`+row.free.map(rm=>`<option value="${rm.n}"${others.has(rm.n)?' disabled':''}>Room ${rm.n}${others.has(rm.n)?' · already selected':''}</option>`).join('');
+     sel.value=chosen[k];
+     if(row.dataset.channel!=='1')row.querySelector('label span').textContent=`Room ${k+1} type`;
+     row.querySelectorAll('select').forEach(x=>x.onchange=()=>{refresh();calc();});
+     const rm=row.querySelector('[data-imp-remove]');if(rm)rm.onclick=()=>{row.remove();refresh();calc();};
+   });
+   $('impAddRoom').disabled=rs.length>=MAX_ROOMS;
+ };
+ const calc=()=>{
+   const rs=rows(),types=rs.map(typeOf),prob=capacityProblem(b.adults,b.kids,types),cap=capOf(types);
+   const lines=rs.map((row,k)=>k<booked.length?prices[k]:ROOM_TYPES[types[k]].rate*n),extra=lines.slice(booked.length).reduce((a,x)=>a+x,0);
+   const total=lines.reduce((a,x)=>a+x,0),paid=b.prepaid?b.total:0,split=prob?null:splitGuests(b.adults,b.kids,types);
+   $('impCapHint').innerHTML=`${rs.length>1?`${rs.length} rooms · `:''}sleeps ${cap} · ${plural(b.adults+b.kids,'guest')}`;
+   $('impCapHint').className=`field-hint${prob?' warn-text':''}`;
+   setHTML($('impBill'),`<div class="deposit"><div class="deposit-head">${icon('file','sm')}Booking summary</div>${rows_([
+     ...rs.map((row,k)=>[`Room ${k+1}: ${types[k]}${row.querySelector('[data-improom]').value?` · Room ${row.querySelector('[data-improom]').value}`:''}<small class="cell-sub">${k<booked.length?`Booked on ${esc(b.source)}`:`Added · ${money(ROOM_TYPES[types[k]].rate)} × ${plural(n,'night')}`}${split?` · ${guestsText(split[k].adults,split[k].kids)}`:''}</small>`,money(lines[k])]),
+     ['Total charges',money(total)],[b.prepaid?'Paid online':'Paid so far',money(paid)]])}<div class="deposit-outcome ${total-paid>0?'owed':'refund'}"><span>${total-paid>0?(extra&&b.prepaid?'Added rooms are due at check-in':'Due at check-in'):'Fully paid'}</span><strong>${money(Math.max(0,total-paid))}</strong></div></div>
+     ${prob?`<div class="callout warning mt-4">${icon('alert-circle','sm')}<div class="grow">${prob.text}${prob.kind==='over'&&rs.length<MAX_ROOMS?` <button type="button" class="link-btn" id="impAddFromWarn">Add another room</button>`:''}</div></div>`:''}`);
+   const w=$('impAddFromWarn');if(w)w.onclick=()=>addRow(nextRoomType(prob.short));
+   const btn=$('confirmImport');btn.disabled=!!prob;
+   btn.textContent=prob?(prob.kind==='over'?`Add a room for ${plural(prob.short,'more guest')}`:'Each room needs an adult'):rs.length>booked.length?`Import with ${plural(rs.length,'room')}`:'Confirm and import';
+   return {rs,types,prob};
+ };
+ const addRow=type=>{
+   if(rows().length>=MAX_ROOMS)return warn(`A booking can hold up to ${MAX_ROOMS} rooms.`);
+   box.insertAdjacentHTML('beforeend',rowHTML(rows().length,type));refresh();calc();
+   const last=rows().at(-1).querySelector('[data-imptype]');if(last)last.focus();
+ };
+ $('impAddRoom').onclick=()=>{const p=capacityProblem(b.adults,b.kids,rows().map(typeOf));addRow(p&&p.kind==='over'?nextRoomType(p.short):'Standard');};
+ refresh();calc();
  $('backOnline').onclick=onlineTab;
- $('confirmImport').onclick=()=>importBooking(i,$('confirmImport'));
+ $('confirmImport').onclick=()=>{
+   const {rs,types,prob}=calc();if(prob)return warn(prob.text);
+   const picks=rs.map((row,k)=>({roomType:types[k],roomNumber:row.querySelector('[data-improom]').value}));
+   const plain=picks.length===booked.length&&picks.every(x=>!x.roomNumber);
+   importBooking(i,$('confirmImport'),plain?null:{rooms:picks.map(x=>x.roomNumber?x:{roomType:x.roomType})});
+ };
 }
-async function importBooking(i,btn){
+async function importBooking(i,btn,body){
  const b=onlineBookings[i];if(!b)return;
- const ok=await act(()=>API.post(`/api/reservations/online-bookings/${encodeURIComponent(b.id)}/import`),{button:btn,success:r=>`${b.guest}'s ${b.source} booking imported as ${r.ref}.`});
+ const ok=await act(()=>API.post(`/api/reservations/online-bookings/${encodeURIComponent(b.id)}/import`,body||undefined),{button:btn,success:r=>`${b.guest}'s ${b.source} booking imported as ${r.groupRef||r.ref}${r.groupSize>1?` (${r.groupSize} rooms)`:''}.`});
  if(ok)closeBackdrop('modalBackdrop');
+}
+// Re-render only when the markup changed: a click on a button inside (e.g. "Add another room")
+// is then not lost when the field being edited blurs and its change handler redraws the summary.
+function setHTML(el,html){if(el._html!==html){el.innerHTML=html;el._html=html;}}
+const roomTypeOptions=sel=>Object.keys(ROOM_TYPES).map(t=>`<option value="${t}"${t===sel?' selected':''}>${t} · ${ROOM_TYPES[t].beds} · ${money(ROOM_TYPES[t].rate)} / night</option>`).join('');
+// Can this room be promised for these dates? (Mirrors the server check; the server has the final say.)
+function roomFreeFor(rm,checkIn,checkOut){
+ if(rm.status==='maintenance'&&checkIn<=T)return false;
+ if(rm.stay&&rm.stay.checkOut>checkIn)return false;
+ return !reservations.some(r=>PRE_ARRIVAL.includes(r.status)&&r.room===rm.n&&r.checkIn<checkOut&&r.checkOut>checkIn);
 }
 function manualTab(){
  $('resTabBody').innerHTML=`<form class="form-grid" id="manualResForm" novalidate>
@@ -1041,35 +1361,90 @@ function manualTab(){
    <label>Contact number <span class="sr-only">(required)</span><input id="mrContact" required placeholder="09XX XXX XXXX" inputmode="tel" autocomplete="off"></label>
    <label>Check-in<input type="date" id="mrIn" value="${T}" min="${T}"></label>
    <label>Check-out<input type="date" id="mrOut" value="${isoDate(dayOff(1))}" min="${isoDate(dayOff(1))}"></label>
-   <label class="full">Room type<select id="mrType"><option value="Standard">Standard · 2 single beds · ₱1,800 / night</option><option value="Family">Family · 4 single beds · ₱2,600 / night</option></select></label>
+   <div class="full" id="mrRoomRows">
+     <div class="form-grid room-cols" data-mr-row>
+       <label><span data-mr-label>Room type</span><select id="mrType" data-mrtype>${roomTypeOptions('Standard')}</select></label>
+       <label><span>Room <span class="field-hint">Optional</span></span><select id="mrRoom" data-mrroom></select></label>
+       <div class="room-row-remove"></div>
+     </div>
+   </div>
+   <div class="full room-rows-foot" style="margin-top:0"><button type="button" class="btn btn-secondary btn-sm" id="mrAddRoom">${icon('plus','sm')}Add another room</button><span class="field-hint" id="mrCapHint" aria-live="polite"></span></div>
    <label>Adults<input type="number" id="mrAdults" min="1" value="2"></label>
    <label>Children<input type="number" id="mrKids" min="0" value="0"></label>
    <label>Payment method<select id="mrMethod"><option>Cash</option><option>Card</option><option>GCash</option><option>Maya</option></select></label>
-   <label>Amount received <span class="field-hint">At least the ${money(DEPOSIT)} deposit</span><input type="number" id="mrPaid" min="0" step="50" value="0" inputmode="decimal"></label>
+   <label>Amount received <span class="field-hint" id="mrPaidHint">At least the ${money(DEPOSIT)} deposit</span><input type="number" id="mrPaid" min="0" step="50" value="0" inputmode="decimal"></label>
    <div class="full" id="mrBill"></div>
    <div class="full modal-foot" style="margin:4px -24px -20px"><button class="btn btn-secondary" type="button" data-close="modalBackdrop">Cancel</button><button class="btn btn-primary" type="submit" id="mrSubmit">Confirm reservation</button></div>
  </form>`;
  $('resTabBody').querySelector('[data-close]').onclick=()=>closeBackdrop('modalBackdrop');
- const calc=()=>{
-   const type=$('mrType').value,n=nights($('mrIn').value,$('mrOut').value);
-   const total=ROOM_TYPES[type].rate*n,paid=+$('mrPaid').value||0;
-   const enough=paid>=DEPOSIT;
-   $('mrBill').innerHTML=`<div class="deposit"><div class="deposit-head">${icon('file','sm')}Booking summary</div>${rows([[`${type} · ${money(ROOM_TYPES[type].rate)} × ${plural(n,'night')}`,money(total)],['Deposit required to confirm',money(DEPOSIT)],['Amount received',money(paid)]])}<div class="deposit-outcome ${paid>=total?'refund':enough?'zero':'owed'}"><span>${paid>=total?'Fully paid — status Confirmed':enough?'Balance after payment — status Pending payment':`Collect ${money(DEPOSIT-paid)} more to confirm`}</span><strong>${money(Math.max(0,total-paid))}</strong></div></div>`;
-   $('mrSubmit').disabled=!enough;
-   return {total,paid};
+ const rowsEl=()=>[...$('mrRoomRows').querySelectorAll('[data-mr-row]')];
+ // Room choices per row: "Assign at check-in", or a room of that type free for the dates (not picked in another row).
+ const refreshRooms=()=>{
+   const cin=$('mrIn').value,cout=$('mrOut').value,rs=rowsEl(),chosen=[];
+   rs.forEach(row=>{
+     const type=row.querySelector('[data-mrtype]').value,sel=row.querySelector('[data-mrroom]'),prev=sel.value;
+     row.free=rooms.filter(rm=>rm.type===type&&cin&&cout>cin&&roomFreeFor(rm,cin,cout));
+     chosen.push(prev&&row.free.some(rm=>rm.n===prev)&&!chosen.includes(prev)?prev:'');
+   });
+   rs.forEach((row,i)=>{
+     const sel=row.querySelector('[data-mrroom]'),others=new Set(chosen.filter((n,j)=>j!==i&&n));
+     sel.innerHTML=`<option value="">Assign at check-in</option>`+row.free.map(rm=>`<option value="${rm.n}"${others.has(rm.n)?' disabled':''}>Room ${rm.n}${others.has(rm.n)?' · already selected':''}</option>`).join('');
+     sel.value=chosen[i];
+     row.querySelector('[data-mr-label]').textContent=rs.length>1?`Room ${i+1} type`:'Room type';
+     const rm=row.querySelector('.room-row-remove');
+     rm.innerHTML=i>0?`<button type="button" class="btn btn-ghost btn-sm danger-text" data-mr-remove aria-label="Remove room ${i+1}">${icon('x','sm')}Remove</button>`:'';
+     const btn=rm.querySelector('[data-mr-remove]');if(btn)btn.onclick=()=>{row.remove();refreshRooms();calc();};
+   });
+   $('mrAddRoom').disabled=rs.length>=MAX_ROOMS;
+   $('mrAddRoom').title=rs.length>=MAX_ROOMS?`A booking can hold up to ${MAX_ROOMS} rooms.`:'';
  };
- ['mrType','mrIn','mrOut','mrPaid'].forEach(id=>$(id).oninput=$(id).onchange=calc);
- calc();
+ const addRoom=type=>{
+   if(rowsEl().length>=MAX_ROOMS)return warn(`A booking can hold up to ${MAX_ROOMS} rooms.`);
+   const row=document.createElement('div');row.className='form-grid room-cols room-row';row.dataset.mrRow='';
+   row.innerHTML=`<label><span data-mr-label>Room type</span><select data-mrtype>${roomTypeOptions(type)}</select></label><label><span>Room <span class="field-hint">Optional</span></span><select data-mrroom></select></label><div class="room-row-remove"></div>`;
+   $('mrRoomRows').appendChild(row);
+   row.querySelectorAll('select').forEach(x=>x.onchange=()=>{refreshRooms();calc();});
+   refreshRooms();calc();row.querySelector('[data-mrtype]').focus();
+ };
+ const picks=()=>rowsEl().map(row=>({roomType:row.querySelector('[data-mrtype]').value,roomNumber:row.querySelector('[data-mrroom]').value}));
+ const calc=()=>{
+   const ps=picks(),types=ps.map(x=>x.roomType),n=nights($('mrIn').value,$('mrOut').value);
+   const lines=ps.map(x=>ROOM_TYPES[x.roomType].rate*n),total=lines.reduce((a,x)=>a+x,0),paid=+$('mrPaid').value||0;
+   const minimum=DEPOSIT*ps.length,enough=paid>=minimum,many=ps.length>1;
+   const adults=+$('mrAdults').value||0,kids=+$('mrKids').value||0,cap=capOf(types),prob=capacityProblem(adults,kids,types);
+   $('mrPaidHint').textContent=many?`At least the ${money(minimum)} deposit (${money(DEPOSIT)} per room)`:`At least the ${money(DEPOSIT)} deposit`;
+   $('mrCapHint').innerHTML=`${many?`${ps.length} rooms · `:''}sleeps ${cap} · ${plural(adults+kids,'guest')}`;
+   $('mrCapHint').className=`field-hint${prob?' warn-text':''}`;
+   const split=!prob&&many?splitGuests(adults,kids,types):null;
+   setHTML($('mrBill'),`<div class="deposit"><div class="deposit-head">${icon('file','sm')}Booking summary</div>${rows([
+     ...ps.map((x,i)=>[`${many?`Room ${i+1}: `:''}${x.roomType}${x.roomNumber?` · Room ${x.roomNumber}`:''} · ${money(ROOM_TYPES[x.roomType].rate)} × ${plural(n,'night')}${split?`<small class="cell-sub">${guestsText(split[i].adults,split[i].kids)}</small>`:''}`,money(lines[i])]),
+     ...(many?[['Total room charges',money(total)]]:[]),
+     [many?`Deposit required to confirm <small class="cell-sub">${money(DEPOSIT)} × ${ps.length} rooms</small>`:'Deposit required to confirm',money(minimum)],['Amount received',money(paid)]])}<div class="deposit-outcome ${paid>=total?'refund':enough?'zero':'owed'}"><span>${paid>=total?'Fully paid — status Confirmed':enough?'Balance after payment — status Pending payment':`Collect ${money(minimum-paid)} more to confirm`}</span><strong>${money(Math.max(0,total-paid))}</strong></div></div>
+   ${prob?`<div class="callout warning mt-4">${icon('alert-circle','sm')}<div class="grow">${prob.text}${prob.kind==='over'&&ps.length<MAX_ROOMS?` <button type="button" class="link-btn" id="mrAddFromWarn">Add another room</button>`:''}</div></div>`:''}`);
+   const w=$('mrAddFromWarn');if(w)w.onclick=()=>addRoom(nextRoomType(prob.short));
+   $('mrSubmit').disabled=!enough||!!prob;
+   $('mrSubmit').textContent=prob?(prob.kind==='over'?`Add a room for ${plural(prob.short,'more guest')}`:'Each room needs an adult'):many?`Confirm reservation · ${ps.length} rooms`:'Confirm reservation';
+   return {total,paid,minimum,prob,ps};
+ };
+ $('mrAddRoom').onclick=()=>{const p=capacityProblem(+$('mrAdults').value||0,+$('mrKids').value||0,picks().map(x=>x.roomType));addRoom(p&&p.kind==='over'?nextRoomType(p.short):'Standard');};
+ rowsEl()[0].querySelectorAll('select').forEach(x=>x.onchange=()=>{refreshRooms();calc();});
+ ['mrIn','mrOut'].forEach(id=>$(id).oninput=$(id).onchange=()=>{refreshRooms();calc();});
+ ['mrPaid','mrAdults','mrKids'].forEach(id=>$(id).oninput=$(id).onchange=calc);
+ refreshRooms();calc();
  $('manualResForm').onsubmit=async e=>{
    e.preventDefault();
    if(!validateRequired(e.target))return;
-   const {paid}=calc();
-   if(paid<DEPOSIT){warn(`Collect at least the ${money(DEPOSIT)} deposit before confirming.`);return;}
+   const {paid,minimum,total,prob,ps}=calc();
+   if(prob)return warn(prob.kind==='over'?`${prob.text} Add another room.`:prob.text);
+   if(paid<minimum){warn(`Collect at least the ${money(minimum)} deposit before confirming.`);return;}
+   if(paid>total)return warn(`Amount received is more than the ${money(total)} total.`);
    const form=e.target;form.dataset.rid=form.dataset.rid||API.newRequestId();
+   // One room without a room number keeps the original single-room request.
+   const roomsBody=ps.length===1&&!ps[0].roomNumber?{roomType:ps[0].roomType}:{rooms:ps.map(x=>x.roomNumber?x:{roomType:x.roomType})};
    const ok=await act(()=>API.post('/api/reservations',{
-     guest:$('mrGuest').value.trim(),contact:$('mrContact').value.trim(),checkIn:$('mrIn').value,checkOut:$('mrOut').value,roomType:$('mrType').value,
+     guest:$('mrGuest').value.trim(),contact:$('mrContact').value.trim(),checkIn:$('mrIn').value,checkOut:$('mrOut').value,...roomsBody,
      adults:+$('mrAdults').value||1,kids:+$('mrKids').value||0,method:$('mrMethod').value,amount:paid,clientRequestId:form.dataset.rid
-   }),{button:$('mrSubmit'),success:r=>`Reservation ${r.ref} confirmed and payment recorded.`});
+   }),{button:$('mrSubmit'),success:r=>`Reservation ${r.groupRef||r.ref}${r.groupSize>1?` (${r.groupSize} rooms)`:''} confirmed and payment recorded.`});
    if(ok)closeBackdrop('modalBackdrop');
  };
 }
@@ -1184,14 +1559,15 @@ async function transferGuest(from,to){
 let lastCheckinRef=null,lastCheckoutRoom=null;
 const CHECKIN_ELIGIBLE=['Confirmed','Pending payment','Needs review'];
 function refreshTransactionForms(){
- const eligible=reservations.filter(r=>CHECKIN_ELIGIBLE.includes(r.status));
+ const eligible=bookings.filter(r=>CHECKIN_ELIGIBLE.includes(r.status));
  const prevRes=$('checkinReservation').value;
- $('checkinReservation').innerHTML=eligible.map(r=>`<option value="${r.ref}">${r.ref} · ${r.guest} · ${fmdSafe(r.checkIn)}</option>`).join('')||'<option value="">No reservations awaiting check-in</option>';
+ $('checkinReservation').innerHTML=eligible.map(r=>`<option value="${r.ref}">${r.ref} · ${r.guest} · ${fmdSafe(r.checkIn)}${r.isGroup?` · ${r.members.length} rooms`:''}</option>`).join('')||'<option value="">No reservations awaiting check-in</option>';
  if(eligible.some(r=>r.ref===prevRes))$('checkinReservation').value=prevRes;
  const avail=rooms.filter(r=>r.status==='available');
  const prevRoom=$('checkinRoom').value;
  $('checkinRoom').innerHTML=avail.map(r=>`<option value="${r.n}">Room ${r.n} · ${r.type} · ${r.beds}</option>`).join('')||'<option value="">No rooms available</option>';
  if(avail.some(r=>r.n===prevRoom))$('checkinRoom').value=prevRoom;
+ if($('checkinReservation').value===lastCheckinRef)renderCheckinRooms(currentRes(),true);
  refreshWalkinRooms();
  const inHouse=rooms.filter(r=>r.stay);
  const prevOut=$('checkoutGuest').value;
@@ -1208,13 +1584,13 @@ const fmdSafe=s=>s?fmtDay(s):'';
 /* Cancel a booking that has not checked in (front desk). The server records the
    reason, writes any refund to the ledger, and notifies the manager. */
 async function cancelBooking(ref){
- const r=reservations.find(x=>x.ref===ref);if(!r)return warn('Select a reservation first.');
+ const r=bookingOf(ref);if(!r)return warn('Select a reservation first.');
  if(!CHECKIN_ELIGIBLE.includes(r.status))return warn(`${r.guest} is no longer awaiting check-in.`);
  const paid=r.paid||0;
  const reasons=r.checkIn<T?['Guest did not arrive (no-show)','Guest cancelled','Duplicate booking','Booking entered by mistake','Other']:['Guest cancelled','Duplicate booking','Booking entered by mistake','Guest did not arrive (no-show)','Other'];
  const pending=confirmDialog({title:`Cancel booking ${r.ref}?`,
-   body:`<p>${esc(r.guest)}’s booking will be cancelled and removed from the check-in queue. This cannot be undone.</p>
-   ${rows([['Stay',`${fmtDay(r.checkIn)} – ${fmtDay(r.checkOut)} · ${r.roomType}`],['Amount paid',money(paid)]])}
+   body:`<p>${esc(r.guest)}’s booking${r.isGroup?` and all ${r.members.length} of its rooms`:''} will be cancelled and removed from the check-in queue. This cannot be undone.</p>
+   ${rows([['Stay',`${fmtDay(r.checkIn)} – ${fmtDay(r.checkOut)} · ${roomsText(r)}`],['Amount paid',money(paid)]])}
    <label class="field mt-4"><span class="field-label">Reason</span><select id="cancelReason">${reasons.map(x=>`<option>${x}</option>`).join('')}</select></label>
    <label class="field mt-4" id="cancelOtherWrap" hidden><span class="field-label">Describe the reason</span><input id="cancelOther" maxlength="150" placeholder="e.g. Guest changed travel dates"></label>
    ${paid>0?`<div class="form-grid mt-4">
@@ -1241,11 +1617,11 @@ async function cancelBooking(ref){
 function renderCheckinQueue(){
  const q=($('checkinQueueSearch').value||'').trim().toLowerCase();
  const sel=$('checkinReservation').value;
- const eligible=reservations.filter(r=>CHECKIN_ELIGIBLE.includes(r.status)&&(!q||`${r.guest} ${r.ref} ${r.room}`.toLowerCase().includes(q)));
+ const eligible=bookings.filter(r=>CHECKIN_ELIGIBLE.includes(r.status)&&(!q||`${r.guest} ${r.ref} ${r.room}`.toLowerCase().includes(q)));
  const groups=[['Overdue',eligible.filter(r=>r.checkIn<T)],['Arriving today',eligible.filter(r=>r.checkIn===T)],['Upcoming',eligible.filter(r=>r.checkIn>T)]];
  $('checkinQueue').innerHTML=eligible.length?groups.filter(g=>g[1].length).map(([label,items])=>`<p class="queue-group">${label} · ${items.length}</p>`+items.map(r=>`<button type="button" class="queue-item${r.ref===sel?' active':''}" data-pick-checkin="${r.ref}" aria-pressed="${r.ref===sel}">
-   <span class="li-lead">${r.room&&r.room!=='—'?r.room:initials(r.guest)}</span>
-   <span class="qi-main"><span class="qi-title">${esc(r.guest)}</span><span class="qi-sub">${r.ref} · ${r.checkIn<T?`<span class="warn-text">expected ${fmtDay(r.checkIn)} · ${lateText(r)}</span>`:fmtDay(r.checkIn)} · ${r.roomType}</span></span>
+   <span class="li-lead">${resLead(r)!=='—'?resLead(r):initials(r.guest)}</span>
+   <span class="qi-main"><span class="qi-title">${esc(r.guest)}${roomCount_(r)>1?` ${chip(`${r.members.length} rooms`,'info',{sm:true})}`:''}</span><span class="qi-sub">${r.ref} · ${r.checkIn<T?`<span class="warn-text">expected ${fmtDay(r.checkIn)} · ${lateText(r)}</span>`:fmtDay(r.checkIn)} · ${roomsText(r)}</span></span>
    ${resBal(r)>0?chip(money(resBal(r)),'warning',{sm:true}):chip('Paid','success',{sm:true})}
  </button>`).join('')).join(''):empty(q?'No matches.':'No reservations awaiting check-in.',q?'Try another name or reference.':'Imported and manual bookings appear here.',{compact:true,ok:!q});
  bindAll($('checkinQueue'));
@@ -1263,7 +1639,7 @@ function renderCheckoutQueue(){
  ];
  $('checkoutQueue').innerHTML=inHouse.length?groups.filter(g=>g[1].length).map(([label,items])=>`<p class="queue-group">${label} · ${items.length}</p>`+items.map(r=>{const [st,tone]=checkoutStage(r);return `<button type="button" class="queue-item${r.n===sel?' active':''}" data-pick-checkout="${r.n}" aria-pressed="${r.n===sel}">
    <span class="li-lead">${r.n}</span>
-   <span class="qi-main"><span class="qi-title">${esc(r.stay.guest)}</span><span class="qi-sub">Out ${fmtDay(r.stay.checkOut)} · ${r.type}</span></span>
+   <span class="qi-main"><span class="qi-title">${esc(r.stay.guest)}</span><span class="qi-sub">Out ${fmtDay(r.stay.checkOut)} · ${r.type}${r.stay.groupSize>1?` · room ${r.stay.groupIndex} of ${r.stay.groupSize}`:''}</span></span>
    ${chip(st,tone,{sm:true})}
  </button>`;}).join('')).join(''):empty(q?'No matches.':'No in-house guests.','',{compact:true});
  bindAll($('checkoutQueue'));
@@ -1276,18 +1652,46 @@ function selectCheckoutRoom(n){
  $('checkoutGuest').value=n;$('checkoutPaid').value=0;
  renderCheckoutQueue();updateCheckoutSummary();
 }
+// Room selects for a multi-room booking: the first room uses #checkinRoom,
+// the others get one select each (any available room; capacity is checked).
+const availRoomOptions=()=>rooms.filter(r=>r.status==='available').map(r=>`<option value="${r.n}">Room ${r.n} · ${r.type} · ${r.beds}</option>`).join('')||'<option value="">No rooms available</option>';
+function renderCheckinRooms(r,keep){
+ const box=$('checkinExtraRooms'),ms=r&&r.isGroup?r.members:[];
+ const prev=Object.fromEntries([...box.querySelectorAll('select')].map(x=>[x.dataset.checkinMember,x.value]));
+ $('checkinRoomText').textContent=ms.length?`Room 1 · ${ms[0].roomType} booked`:'Assign room';
+ box.innerHTML=ms.slice(1).map((m,i)=>`<label><span>Room ${i+2} · ${m.roomType} booked</span><select data-checkin-member="${m.ref}">${availRoomOptions()}</select></label>`).join('');
+ box.hidden=ms.length<2;
+ box.querySelectorAll('select').forEach(x=>{
+   if(keep&&prev[x.dataset.checkinMember]&&[...x.options].some(o=>o.value===prev[x.dataset.checkinMember]))x.value=prev[x.dataset.checkinMember];
+   x.onchange=updateCheckinSummary;
+ });
+}
+const checkinRoomSelects=()=>[$('checkinRoom'),...$('checkinExtraRooms').querySelectorAll('select')];
 // When the reservation changes: carry over guest counts and preselect the
-// reserved room (or the first available room of the booked type).
+// reserved room (or the first available room of the booked type) for every room.
 function applyCheckinReservation(){
  const r=currentRes();lastCheckinRef=$('checkinReservation').value;
+ renderCheckinRooms(r,false);
  if(!r)return;
  $('checkinAdults').value=r.adults;$('checkinKids').value=r.kids;
- const sel=$('checkinRoom'),opts=[...sel.options].map(o=>o.value);
- const reserved=opts.includes(r.room)?r.room:null;
- const sameType=rooms.find(x=>x.status==='available'&&x.type===r.roomType);
- if(reserved)sel.value=reserved;else if(sameType)sel.value=sameType.n;
+ const sels=checkinRoomSelects(),taken=new Set();
+ (r.isGroup?r.members:[r]).forEach((m,i)=>{
+   const sel=sels[i];if(!sel)return;
+   const opts=[...sel.options].map(o=>o.value);
+   const reserved=opts.includes(m.room)&&!taken.has(m.room)?m.room:null;
+   const fits=x=>x.status==='available'&&x.type===m.roomType&&!taken.has(x.n)&&opts.includes(x.n);
+   // For a multi-room booking, prefer rooms no other booking holds for these dates.
+   const sameType=(r.isGroup&&rooms.find(x=>fits(x)&&!heldByOther(x.n,r)))||rooms.find(fits);
+   const pick=reserved||(sameType&&sameType.n);
+   if(pick){sel.value=pick;taken.add(pick);}
+ });
 }
-function currentRes(){return reservations.find(r=>r.ref===$('checkinReservation').value);}
+function currentRes(){return bookings.find(r=>r.ref===$('checkinReservation').value);}
+// Is the room promised to another booking on overlapping dates?
+function heldByOther(n,b){
+ const mine=new Set((b.members||[b]).map(m=>m.ref));
+ return reservations.some(o=>PRE_ARRIVAL.includes(o.status)&&o.room===n&&!mine.has(o.ref)&&o.checkIn<b.checkOut&&o.checkOut>b.checkIn);
+}
 function guestHead(name,subs,chips){
  return `<div class="guest-head"><span class="guest-avatar">${initials(name)}</span><div class="gh-main"><h2>${esc(name)}</h2><div class="gh-sub">${subs.filter(Boolean).map(s=>`<span>${s}</span>`).join('')}</div></div><div>${chips||''}</div></div>`;
 }
@@ -1307,11 +1711,10 @@ function updateCheckinSummary(){
  form.style.display='';
  const due=resBal(r),paid=+$('checkinPaid').value||0;
  const left=Math.max(0,due-paid);
- const room=rooms.find(x=>x.n===$('checkinRoom').value);
  box.innerHTML=guestHead(r.guest,[`${icon('tag','xs')}<span class="ref">${r.ref}</span>`,`<span class="source-pill">${r.source}</span>`,`${icon('phone','xs')}${esc(r.contact)}`],statusBadge(r.status))
    +`<div class="facts">
      <div class="fact"><span>Stay</span><strong>${fmtDay(r.checkIn)} – ${fmtDay(r.checkOut)}</strong></div>
-     <div class="fact"><span>Booked</span><strong>${r.roomType} · ${plural(nights(r.checkIn,r.checkOut),'night')}</strong></div>
+     <div class="fact"><span>Booked</span><strong>${r.isGroup?`${r.members.length} rooms`:r.roomType} · ${plural(nights(r.checkIn,r.checkOut),'night')}</strong></div>
      <div class="fact"><span>Total · paid</span><strong>${money(r.total)} · ${money(r.paid)}</strong></div>
      <div class="fact ${due>0?'due':'ok'}"><span>Balance due</span><strong>${money(due)}</strong></div>
    </div>`
@@ -1321,6 +1724,28 @@ function updateCheckinSummary(){
  setPayBox('checkinPayBox','checkinBalance',left);
  $('checkinFill').disabled=due<=0;
  $('checkinFill').textContent=due>0?`Full balance ${money(due)}`:'No balance';
+ if(r.isGroup){
+   // Multi-room booking: every room needs its own available room, and the guests must fit them all.
+   const ms=r.members,picked=checkinRoomSelects().map(x=>rooms.find(y=>y.n===x.value)||null);
+   const nums=picked.filter(Boolean).map(x=>x.n),dup=nums.find((n,i)=>nums.indexOf(n)!==i);
+   const adults=+$('checkinAdults').value||0,kids=+$('checkinKids').value||0;
+   const prob=picked.every(Boolean)?capacityProblem(adults,kids,picked.map(x=>x.type)):null;
+   const hint=[];
+   if(!picked.every(Boolean))hint.push('<span class="warn-text">Not enough rooms are available — approve a cleaned room first.</span>');
+   if(dup)hint.push(`<span class="warn-text">Room ${dup} is selected twice. Choose a different room.</span>`);
+   picked.forEach((x,i)=>{if(x&&x.type!==ms[i].roomType)hint.push(`<span class="warn-text">Room ${i+1}: booked ${ms[i].roomType}; Room ${x.n} is ${x.type}.</span>`);});
+   if(picked.every(Boolean)&&!dup)hint.push(prob?`<span class="warn-text">${prob.text}</span>`:`${nums.length} rooms sleep ${capOf(picked.map(x=>x.type))} · ${plural(adults+kids,'guest')}.`);
+   $('checkinRoomHint').innerHTML=hint.join(' ');
+   const list=nums.join(', ');
+   if(!picked.every(Boolean)){btn.disabled=true;btn.textContent='Not enough rooms available';}
+   else if(dup){btn.disabled=true;btn.textContent='Choose a different room';}
+   else if(prob){btn.disabled=true;btn.textContent=prob.kind==='over'?'Guests exceed room capacity':'Each room needs an adult';}
+   else if(left>0){btn.disabled=true;btn.textContent=`Collect ${money(left)} more to check in`;}
+   else{btn.disabled=false;btn.textContent=paid>0?`Confirm ${money(paid)} payment & check in`:`Check in to Rooms ${list}`;}
+   $('checkinFootNote').innerHTML=picked.every(Boolean)?`${icon('info','sm')}Rooms ${list} will be marked Occupied.`:'';
+   return;
+ }
+ const room=rooms.find(x=>x.n===$('checkinRoom').value);
  // Room hint: type and capacity checks are advisory only.
  const hint=[];
  if(!room)hint.push('<span class="warn-text">No rooms are available — approve a cleaned room first.</span>');
@@ -1336,29 +1761,89 @@ function updateCheckinSummary(){
  else{btn.disabled=false;btn.textContent=paid>0?`Confirm ${money(paid)} payment & check in`:`Check in to Room ${room.n}`;}
  $('checkinFootNote').innerHTML=room?`${icon('info','sm')}Room ${room.n} will be marked Occupied.`:'';
 }
+// Walk-in rooms: the first row is #walkinType / #walkinRoom; "Add another room" adds rows.
+function walkinRows(){
+ return [{type:$('walkinType'),room:$('walkinRoom')},...[...$('walkinExtraRooms').querySelectorAll('[data-walkin-row]')].map(row=>({row,type:row.querySelector('[data-wtype]'),room:row.querySelector('[data-wroom]')}))];
+}
 function refreshWalkinRooms(){
- const type=$('walkinType').value;
- const prev=$('walkinRoom').value;
- const avail=rooms.filter(r=>r.status==='available'&&r.type===type);
- $('walkinRoom').innerHTML=avail.map(r=>`<option value="${r.n}">Room ${r.n} · ${r.beds}</option>`).join('')||`<option value="">No ${type} rooms available</option>`;
- if(avail.some(r=>r.n===prev))$('walkinRoom').value=prev;
+ const rs=walkinRows(),chosen=[];
+ // Earlier rows keep their room; a later row moves off a room already chosen above.
+ rs.forEach(x=>{
+   x.avail=rooms.filter(r=>r.status==='available'&&r.type===x.type.value);
+   const prev=x.room.value,free=x.avail.filter(r=>!chosen.includes(r.n));
+   chosen.push(free.some(r=>r.n===prev)?prev:(free[0]||{}).n||'');
+ });
+ rs.forEach((x,i)=>{
+   const others=new Set(chosen.filter((n,j)=>j!==i&&n));
+   x.room.innerHTML=x.avail.map(r=>`<option value="${r.n}"${others.has(r.n)?' disabled':''}>Room ${r.n} · ${r.beds}${others.has(r.n)?' · already selected':''}</option>`).join('')||`<option value="">No ${x.type.value} rooms available</option>`;
+   x.room.value=chosen[i];
+   if(x.row){x.row.querySelector('[data-wlabel]').textContent=`Room ${i+1} type`;x.row.querySelector('[data-wremove]').setAttribute('aria-label',`Remove room ${i+1}`);}
+ });
+ $('walkinTypeText').textContent=rs.length>1?'Room 1 type':'Room type';
+ $('walkinAddRoom').disabled=rs.length>=MAX_ROOMS;
+ $('walkinAddRoom').title=rs.length>=MAX_ROOMS?`A booking can hold up to ${MAX_ROOMS} rooms.`:'';
+}
+function addWalkinRoom(type){
+ if(walkinRows().length>=MAX_ROOMS)return warn(`A booking can hold up to ${MAX_ROOMS} rooms.`);
+ if(!type){const p=walkinCapacity();type=p.prob&&p.prob.kind==='over'?nextRoomType(p.prob.short):'Standard';}
+ const row=document.createElement('div');row.className='form-grid cols-3 room-row';row.dataset.walkinRow='';
+ row.innerHTML=`<label><span data-wlabel>Room type</span><select data-wtype>${Object.keys(ROOM_TYPES).map(t=>`<option value="${t}"${t===type?' selected':''}>${t} · ${ROOM_TYPES[t].beds}</option>`).join('')}</select></label>
+   <label>Available room<select data-wroom></select></label>
+   <div class="room-row-remove"><button type="button" class="btn btn-ghost btn-sm danger-text" data-wremove>${icon('x','sm')}Remove</button></div>`;
+ $('walkinExtraRooms').appendChild(row);
+ row.querySelector('[data-wtype]').onchange=()=>{refreshWalkinRooms();updateWalkinSummary();};
+ row.querySelector('[data-wroom]').onchange=()=>{refreshWalkinRooms();updateWalkinSummary();};
+ row.querySelector('[data-wremove]').onclick=()=>{row.remove();refreshWalkinRooms();updateWalkinSummary();$('walkinAddRoom').focus();};
+ refreshWalkinRooms();updateWalkinSummary();row.querySelector('[data-wtype]').focus();
+}
+function clearWalkinRooms(){$('walkinExtraRooms').innerHTML='';}
+// Selected rooms and whether the guests fit them.
+function walkinCapacity(){
+ const picked=walkinRows().map(x=>rooms.find(r=>r.n===x.room.value)||null);
+ const adults=+$('walkinAdults').value||0,kids=+$('walkinKids').value||0;
+ const ok=picked.every(Boolean),types=ok?picked.map(r=>r.type):walkinRows().map(x=>x.type.value);
+ return {picked,ok,adults,kids,types,prob:capacityProblem(adults,kids,types)};
 }
 function updateWalkinSummary(){
- const r=rooms.find(x=>x.n===$('walkinRoom').value);
- const n=+$('walkinNights').value||1;
+ const {picked,ok,adults,kids,types,prob}=walkinCapacity();
+ const n=+$('walkinNights').value||1,many=picked.length>1;
  const box=$('walkinRoomSummary'),btn=$('walkinSubmitBtn');
- if(!r){box.innerHTML=empty(`No ${$('walkinType').value} room is available.`,'Try the other room type, or wait for a room to pass inspection.',{icon:'bed'});setPayBox('walkinPayBox','walkinBalance',0,{tone:''});btn.disabled=true;btn.textContent='No room available';$('walkinFill').disabled=true;$('walkinFootNote').innerHTML='';return;}
- const total=r.rate*n+DEPOSIT,paid=+$('walkinPaid').value||0;
+ const ppl=adults+kids,cap=capOf(types);
+ $('walkinCapacityHint').innerHTML=`${many?`${picked.length} rooms · `:''}sleeps ${cap} · ${plural(ppl,'guest')}`;
+ $('walkinCapacityHint').className=`field-hint${prob?' warn-text':''}`;
+ const addLink=prob&&prob.kind==='over'&&picked.length<MAX_ROOMS?` <button type="button" class="link-btn" data-walkin-add>Add another room</button>`:'';
+ const capWarn=prob?`<div class="callout warning mt-4">${icon('alert-circle','sm')}<div class="grow">${prob.text}${addLink}</div></div>`:'';
+ if(!ok){
+   const i=picked.findIndex(x=>!x);
+   setHTML(box,many?`${empty(`No free ${types[i]} room for room ${i+1}.`,'Choose another room type for it, or remove it.',{icon:'bed'})}`:empty(`No ${$('walkinType').value} room is available.`,'Try the other room type, or wait for a room to pass inspection.',{icon:'bed'}));
+   setPayBox('walkinPayBox','walkinBalance',0,{tone:''});btn.disabled=true;btn.textContent='No room available';$('walkinFill').disabled=true;$('walkinFootNote').innerHTML='';return;
+ }
+ const charges=picked.map(r=>r.rate*n),deposits=DEPOSIT*picked.length;
+ const total=charges.reduce((a,c)=>a+c,0)+deposits,paid=+$('walkinPaid').value||0;
  const left=Math.max(0,total-paid);
  setPayBox('walkinPayBox','walkinBalance',left);
  $('walkinFill').disabled=false;$('walkinFill').textContent=`Full amount ${money(total)}`;
- const ppl=(+$('walkinAdults').value||0)+(+$('walkinKids').value||0);
- box.innerHTML=`<div class="guest-head" style="padding:0 0 16px"><span class="li-lead" style="width:48px;height:48px;font-size:var(--fs-md)">${r.n}</span><div class="gh-main"><h2>Room ${r.n}</h2><div class="gh-sub"><span>${r.type} · ${r.beds}</span><span>Sleeps ${ROOM_TYPES[r.type].cap}</span></div></div>${roomChip(r.status)}</div>
- ${rows([[`Rate × nights`,`${money(r.rate)} × ${n}`],['Room charge',money(r.rate*n)],['Security deposit <small class="cell-sub">Refunded after the checkout inspection</small>',money(DEPOSIT)],['Total due now',money(total),'total']])}
- ${ppl>ROOM_TYPES[r.type].cap?`<div class="callout warning mt-4">${icon('alert-circle','sm')}<span>${ppl} guests exceed this room's capacity of ${ROOM_TYPES[r.type].cap}.</span></div>`:''}`;
- if(left>0){btn.disabled=true;btn.textContent=`Collect ${money(left)} more to register`;}
+ if(!many){
+   const r=picked[0];
+   setHTML(box,`<div class="guest-head" style="padding:0 0 16px"><span class="li-lead" style="width:48px;height:48px;font-size:var(--fs-md)">${r.n}</span><div class="gh-main"><h2>Room ${r.n}</h2><div class="gh-sub"><span>${r.type} · ${r.beds}</span><span>Sleeps ${ROOM_TYPES[r.type].cap}</span></div></div>${roomChip(r.status)}</div>
+   ${rows([[`Rate × nights`,`${money(r.rate)} × ${n}`],['Room charge',money(r.rate*n)],['Security deposit <small class="cell-sub">Refunded after the checkout inspection</small>',money(DEPOSIT)],['Total due now',money(total),'total']])}
+   ${capWarn}`);
+ }else{
+   const split=prob?null:splitGuests(adults,kids,types);
+   setHTML(box,`<div class="guest-head" style="padding:0 0 16px"><span class="li-lead" style="width:48px;height:48px;font-size:var(--fs-md)">${picked.length}</span><div class="gh-main"><h2>${picked.length} rooms</h2><div class="gh-sub"><span>${picked.map(r=>r.n).join(' · ')}</span><span>Sleeps ${cap}</span></div></div></div>
+   ${rows([
+     ...picked.map((r,i)=>[`Room ${r.n} · ${r.type} <small class="cell-sub">${money(r.rate)} × ${plural(n,'night')}${split?` · ${guestsText(split[i].adults,split[i].kids)}`:''}</small>`,money(charges[i])]),
+     ['Room charges',money(charges.reduce((a,c)=>a+c,0))],
+     [`Security deposits <small class="cell-sub">${money(DEPOSIT)} × ${picked.length} rooms · each refunded after that room's checkout inspection</small>`,money(deposits)],
+     ['Total due now',money(total),'total']])}
+   ${capWarn}`);
+ }
+ const add=box.querySelector('[data-walkin-add]');if(add)add.onclick=()=>addWalkinRoom();
+ const list=picked.map(r=>r.n).join(', ');
+ if(prob){btn.disabled=true;btn.textContent=prob.kind==='over'?`Add a room for ${plural(prob.short,'more guest')}`:'Each room needs an adult';}
+ else if(left>0){btn.disabled=true;btn.textContent=`Collect ${money(left)} more to register`;}
  else{btn.disabled=false;btn.textContent=`Confirm payment & register`;}
- $('walkinFootNote').innerHTML=`${icon('info','sm')}Guest goes straight into Room ${r.n}.`;
+ $('walkinFootNote').innerHTML=many?`${icon('info','sm')}Guests go straight into Rooms ${list}.`:`${icon('info','sm')}Guest goes straight into Room ${picked[0].n}.`;
 }
 // Deductions from a stay's incidents (missing items scale by qty).
 // Waived incidents no longer count against the deposit (v12 fix).
@@ -1391,7 +1876,7 @@ function updateCheckoutSummary(){
  const s=r.stay,roomBalance=roomBal(r),paidIn=+$('checkoutPaid').value||0;
  const reqs=guestRequests.filter(x=>x.room===r.n);
  const res=resFor(s.ref,r.n);
- $('checkoutHeader').innerHTML=guestHead(s.guest,[`${icon('bed','xs')}Room ${r.n} · ${r.type}`,`${icon('tag','xs')}<span class="ref">${s.ref}</span>`,`${icon('calendar','xs')}${fmtDay(s.checkIn)} – ${fmtDay(s.checkOut)}`],res?statusBadge(res.status):'');
+ $('checkoutHeader').innerHTML=guestHead(s.guest,[`${icon('bed','xs')}Room ${r.n} · ${r.type}`,`${icon('tag','xs')}<span class="ref">${s.ref}</span>`,s.groupSize>1?`${icon('grid','xs')}Room ${s.groupIndex} of ${s.groupSize} · booking ${s.groupRef}`:'',`${icon('calendar','xs')}${fmtDay(s.checkIn)} – ${fmtDay(s.checkOut)}`],res?statusBadge(res.status):'');
  box.innerHTML=`${rows([
    ...s.folio.map(f=>[esc(f[0]),money(f[1])]),
    ['Paid',`− ${money(s.paid)}`,'sub'],
@@ -1464,7 +1949,9 @@ function wireTransactionForms(){
  $('checkinQueueSearch').oninput=renderCheckinQueue;
  $('walkinType').onchange=()=>{refreshWalkinRooms();updateWalkinSummary();};
  ['walkinRoom','walkinNights','walkinPaid','walkinAdults','walkinKids'].forEach(id=>$(id).oninput=$(id).onchange=updateWalkinSummary);
- $('walkinFill').onclick=()=>{const r=rooms.find(x=>x.n===$('walkinRoom').value);if(r){$('walkinPaid').value=r.rate*(+$('walkinNights').value||1)+DEPOSIT;updateWalkinSummary();}};
+ $('walkinRoom').onchange=()=>{refreshWalkinRooms();updateWalkinSummary();};
+ $('walkinFill').onclick=()=>{const c=walkinCapacity();if(c.ok){$('walkinPaid').value=c.picked.reduce((a,r)=>a+r.rate*(+$('walkinNights').value||1)+DEPOSIT,0);updateWalkinSummary();}};
+ $('walkinAddRoom').onclick=()=>addWalkinRoom();
  $('checkoutGuest').onchange=()=>{$('checkoutPaid').value=0;updateCheckoutSummary();};
  $('checkoutPaid').oninput=updateCheckoutSummary;
  $('checkoutFill').onclick=()=>{$('checkoutPaid').value=+$('checkoutFill').dataset.amount||0;updateCheckoutSummary();};
@@ -1476,27 +1963,46 @@ function wireTransactionForms(){
    const r=currentRes();if(!r)return warn('Select a reservation first.');
    const due=resBal(r),paid=+$('checkinPaid').value||0;
    if(paid<due)return warn(`Outstanding balance of ${money(due-paid)} must be settled first.`);
+   const adults=+$('checkinAdults').value||1,kids=+$('checkinKids').value||0;
+   if(r.isGroup){
+     // Every room of the booking is checked in together, each into its own room.
+     const sels=checkinRoomSelects(),picks=r.members.map((m,i)=>({ref:m.ref,roomNumber:sels[i]?sels[i].value:''}));
+     if(picks.some(p=>!p.roomNumber))return warn('Assign an available room to every room in this booking.');
+     const nums=picks.map(p=>p.roomNumber),dup=nums.find((n,i)=>nums.indexOf(n)!==i);
+     if(dup)return warn(`Room ${dup} is selected twice. Choose a different room.`);
+     const prob=capacityProblem(adults,kids,nums.map(n=>(rooms.find(x=>x.n===n)||{}).type));
+     if(prob)return warn(prob.text);
+     const ok=await act(()=>API.post(`/api/reservations/${encodeURIComponent(r.ref)}/check-in`,{rooms:picks,adults,kids,method:$('checkinMethod').value,amount:paid}),
+       {button:$('checkinSubmitBtn'),success:`${r.guest} checked into Rooms ${nums.join(', ')}.`});
+     if(ok){$('checkinPaid').value=0;lastCheckinRef=null;refreshTransactionForms();}
+     return;
+   }
    const roomNo=$('checkinRoom').value;
    if(!roomNo)return warn('Select an available room.');
    const ok=await act(()=>API.post(`/api/reservations/${encodeURIComponent(r.ref)}/check-in`,{
-     roomNumber:roomNo,adults:+$('checkinAdults').value||1,kids:+$('checkinKids').value||0,method:$('checkinMethod').value,amount:paid
+     roomNumber:roomNo,adults,kids,method:$('checkinMethod').value,amount:paid
    }),{button:$('checkinSubmitBtn'),success:`${r.guest} checked into Room ${roomNo}.`});
    if(ok){$('checkinPaid').value=0;lastCheckinRef=null;refreshTransactionForms();}
  };
  $('walkinForm').onsubmit=async e=>{
    e.preventDefault();
    if(!validateRequired(e.target))return;
-   const room=rooms.find(x=>x.n===$('walkinRoom').value);
-   if(!room)return warn('No room available for that type.');
-   const n=+$('walkinNights').value||1,total=room.rate*n+DEPOSIT,paid=+$('walkinPaid').value||0;
-   if(paid<total)return warn(`Room charge and deposit (${money(total)}) must be settled first.`);
+   const c=walkinCapacity();
+   if(!c.ok)return warn('No room available for that type.');
+   const nums=c.picked.map(r=>r.n),dup=nums.find((n,i)=>nums.indexOf(n)!==i);
+   if(dup)return warn(`Room ${dup} is selected twice. Choose a different room.`);
+   if(c.prob)return warn(c.prob.kind==='over'?`${c.prob.text} Add another room.`:c.prob.text);
+   const n=+$('walkinNights').value||1,total=c.picked.reduce((a,r)=>a+r.rate*n+DEPOSIT,0),paid=+$('walkinPaid').value||0;
+   if(paid<total)return warn(`${c.picked.length>1?'Room charges and deposits':'Room charge and deposit'} (${money(total)}) must be settled first.`);
    const form=e.target;form.dataset.rid=form.dataset.rid||API.newRequestId();
    const g=$('walkinGuest').value.trim();
+   // One room keeps the original single-room request.
+   const roomsBody=c.picked.length===1?{roomType:c.picked[0].type,roomNumber:c.picked[0].n}:{rooms:c.picked.map(r=>({roomType:r.type,roomNumber:r.n}))};
    const ok=await act(()=>API.post('/api/reservations/walk-in',{
-     guest:g,contact:$('walkinContact').value.trim(),adults:+$('walkinAdults').value||1,kids:+$('walkinKids').value||0,
-     roomType:room.type,roomNumber:room.n,nights:n,method:$('walkinMethod').value,amount:paid,clientRequestId:form.dataset.rid
-   }),{button:$('walkinSubmitBtn'),success:r=>`${g} registered into Room ${room.n} (${r.ref}).`});
-   if(ok){form.reset();delete form.dataset.rid;clearValidation(form);$('walkinNights').value=1;$('walkinPaid').value=0;refreshWalkinRooms();updateWalkinSummary();}
+     guest:g,contact:$('walkinContact').value.trim(),adults:c.adults||1,kids:c.kids,
+     ...roomsBody,nights:n,method:$('walkinMethod').value,amount:paid,clientRequestId:form.dataset.rid
+   }),{button:$('walkinSubmitBtn'),success:r=>c.picked.length>1?`${g} registered into Rooms ${nums.join(', ')} (${r.groupRef||r.ref}).`:`${g} registered into Room ${nums[0]} (${r.ref}).`});
+   if(ok){form.reset();delete form.dataset.rid;clearValidation(form);clearWalkinRooms();$('walkinNights').value=1;$('walkinPaid').value=0;refreshWalkinRooms();updateWalkinSummary();}
  };
  $('checkoutForm').onsubmit=async e=>{
    e.preventDefault();
@@ -2545,7 +3051,7 @@ function renderTransactions(){
  $('transactionTable').innerHTML=list.map(t=>{const res=reservations.find(r=>r.ref===t.ref);return `<tr>
    <td data-label="Date">${fmtDT(t.when)}</td>
    <td class="primary-cell" data-label="Guest"><span class="cell-main">${esc(t.guest)}</span></td>
-   <td data-label="Reference">${res&&can('reservations')?`<button class="link-btn ref" data-view-res="${t.ref}" type="button">${t.ref}</button>`:`<span class="ref">${t.ref}</span>`}</td>
+   <td data-label="Reference">${res&&can('reservations')?`<button class="link-btn ref" data-view-res="${t.ref}" type="button">${t.booking||t.ref}</button>`:`<span class="ref">${t.booking||t.ref}</span>`}${t.booking&&t.booking!==t.ref?`<small>${t.ref}</small>`:''}</td>
    <td data-label="Room">${t.room}</td>
    <td data-label="Type">${chip(t.type,TX_TONE(t))}</td><td data-label="Method">${t.method}</td><td data-label="Processed by">${esc(t.staff)}</td>
    <td class="amt num ${t.amount<0?'neg':''}" data-label="Amount">${money(t.amount)}</td>
@@ -2557,7 +3063,7 @@ function renderTransactions(){
    REPORTS
    ============================================================ */
 let reportTab='overview';
-const REPORT_TABS=[['overview','Overview','chart'],['revenue','Revenue','wallet'],['housekeeping','Housekeeping','sparkle'],['maintenance','Maintenance & inventory','tool'],['requests','Guest requests','bell-desk'],['inspections','Inspections & damages','shield'],['pdf','PDF reports','download']];
+const REPORT_TABS=[['overview','Overview','chart'],['reservations','Reservations','calendar'],['revenue','Revenue','wallet'],['housekeeping','Housekeeping','sparkle'],['maintenance','Maintenance & inventory','tool'],['requests','Guest requests','bell-desk'],['inspections','Inspections & damages','shield'],['pdf','PDF reports','download']];
 function renderReports(){
  const days=+$('reportPeriod').value;
  const since=dayOff(-(days-1));
@@ -2589,6 +3095,15 @@ function renderReports(){
  const reqItems={};guestRequests.forEach(r=>r.items.forEach(i=>reqItems[i.name]=(reqItems[i.name]||0)+i.qty));
  const reqDone=guestRequests.filter(r=>r.status==='Delivered').length;
  const metrics=list=>`<div class="metric-rows">${list.map(m=>`<div><span>${m[0]}</span><strong>${m[1]}</strong></div>`).join('')}</div>`;
+ const bs=bookingStats(days),byRes=revenueByBooking(inRange);
+ const groups=bs.list.filter(b=>roomCount_(b)>1);
+ const groupRows=groups.map(b=>`<tr class="clickable" data-view-res="${b.ref}" data-rowclick tabindex="0"><td class="primary-cell" data-label="Booking"><span class="cell-main">${esc(b.guest)}</span><small><span class="ref">${b.ref}</span> · ${b.source}</small></td>
+   <td data-label="Rooms">${b.members.map(m=>m.room&&m.room!=='—'?m.room:m.roomType).join(' · ')}<small>${plural(b.members.length,'room')}</small></td>
+   <td data-label="Guests">${b.adults+b.kids} of ${capOf(b.members.map(m=>m.roomType))} beds</td>
+   <td class="num" data-label="Room charges">${money(b.total)}</td><td class="num" data-label="Paid">${money(b.paid)}</td>
+   <td class="num" data-label="Balance">${resBal(b)>0?`<span class="warn-text">${money(resBal(b))}</span>`:'<span class="ok-text">Paid</span>'}</td><td data-label="Status">${statusBadge(b.status)}</td></tr>`).join('');
+ const resRows=byRes.slice(0,12).map(e=>`<tr><td class="primary-cell" data-label="Booking"><span class="cell-main">${esc(e.guest)}</span><small><span class="ref">${e.ref}</span>${e.rooms>1?` · ${plural(e.rooms,'room')}`:''}</small></td>
+   <td class="num" data-label="Collected">${money(e.collected)}</td><td class="num" data-label="Refunds">${e.refunds?money(e.refunds):'—'}</td><td class="num" data-label="Net">${money(e.net)}</td></tr>`).join('');
  const roomDist=distBars([['Available',roomCount('available'),'available'],['Occupied',roomCount('occupied'),'occupied'],['Cleaning',roomCount('cleaning'),'cleaning'],['Maintenance',roomCount('maintenance'),'maintenance']]);
 
  const sections={
@@ -2601,9 +3116,20 @@ function renderReports(){
      ${card('Occupancy trend',`Daily occupancy, last ${days} days`,rooms.length?barChart(occSeries.map(d=>[d[0],d[1],d[1]+'%']))+`<p class="chart-note">${icon('info','xs')}Earlier days are calculated from recorded stays using their booked dates. Today's bar is live room status.</p>`:empty('No rooms recorded yet.','Occupancy appears once rooms are added.'),'',{icon:'trend'})}
      ${card('Room status distribution','Current state of every room',roomDist,`<button class="btn btn-secondary btn-sm" type="button" data-export-pdf="occupancy">${icon('download','sm')}Occupancy PDF</button>`,{icon:'grid'})}
    </div>`,
+   reservations:kpis([
+     {label:'Reservations',value:bs.reservations,sub:`bookings with a stay in the last ${days} days`,icon:'calendar'},
+     {label:'Rooms booked',value:bs.roomsBooked,sub:'rooms in those bookings',icon:'bed'},
+     {label:'Group reservations',value:bs.groupReservations,sub:`${plural(bs.roomsInGroups,'room')} · two or more rooms each`,icon:'users'},
+     {label:'Upcoming',value:bs.upcoming.reservations,sub:`arriving after today · ${plural(bs.upcoming.rooms,'room')}`,icon:'door-in'}
+   ])+`<div class="report-grid">
+     ${card('By booking source',`Reservations and rooms, last ${days} days`,Object.keys(bs.bySource).length?distBars(Object.entries(bs.bySource).sort((a,b)=>b[1].reservations-a[1].reservations).map(([k,v])=>[k,v.reservations,'',`${v.reservations} · ${plural(v.rooms,'room')}`])):empty('No reservations in this period.','',{compact:true}),'',{icon:'chart'})}
+     ${card('How reservations are counted','',`<p class="chart-note" style="margin:0">${icon('info','xs')}A booking with several rooms is one reservation; each of its rooms counts under rooms booked. Rooms removed from a booking and cancelled bookings are not counted. A reservation is in the period when its stay overlaps it.</p>`,'',{icon:'info'})}
+     ${card('Group reservations',`Bookings with two or more rooms, last ${days} days`,groups.length?`<div class="table-wrap"><table class="data responsive"><thead><tr><th>Booking</th><th>Rooms</th><th>Guests</th><th class="num">Room charges</th><th class="num">Paid</th><th class="num">Balance</th><th>Status</th></tr></thead><tbody>${groupRows}</tbody></table></div>`:`<div class="card-body">${empty('No group reservations in this period.','',{compact:true})}</div>`,'',{icon:'users',flush:true,cls:'span-2'})}
+   </div>`,
    revenue:`<div class="report-grid">
      ${card('Revenue summary',`Payments received over the last ${days} days`,metrics([['Gross collected',money(revenue)],['Refunds',money(refunds)],['Net revenue',money(revenue+refunds)],['Average per transaction',money(inRange.length?revenue/inRange.length:0)]])+`<h3 class="sub-head">By payment method</h3>${distBars(Object.entries(byMethod).map(([k,v])=>[k,Math.abs(v),'',money(v)]))}`,`<button class="btn btn-secondary btn-sm" type="button" data-export-pdf="payments">${icon('download','sm')}Payments PDF</button>`,{icon:'wallet'})}
      ${card('Revenue by type','Where the money came from',distBars(Object.entries(byType).map(([k,v])=>[k,Math.abs(v),'',money(v)])),'',{icon:'chart'})}
+     ${card('Revenue by reservation',`${plural(byRes.length,'reservation')} with payments in the last ${days} days · a multi-room booking is one row`,byRes.length?`<div class="table-wrap"><table class="data responsive"><thead><tr><th>Booking</th><th class="num">Collected</th><th class="num">Refunds</th><th class="num">Net</th></tr></thead><tbody>${resRows}</tbody></table></div>${byRes.length>12?`<p class="chart-note">${icon('info','xs')}Showing the 12 largest of ${byRes.length}. Every payment, deposit and refund of a booking's rooms is added up once under that booking.</p>`:`<p class="chart-note">${icon('info','xs')}Every payment, deposit and refund of a booking's rooms is added up once under that booking.</p>`}`:`<div class="card-body">${empty('No payments in this period.','',{compact:true})}</div>`,'',{icon:'wallet',flush:true,cls:'span-2'})}
      ${card(`Daily revenue · last ${Math.min(days,14)} days`,'Net of refunds, from the transaction ledger',barChart(revenueSeries(Math.min(days,14)).map(d=>[d.label,d.value,money(d.value)])),'',{icon:'trend',cls:'span-2'})}
    </div>`,
    housekeeping:`<div class="report-grid">
@@ -2706,7 +3232,7 @@ function notificationTarget(n){
      return role==='frontdesk'&&onlineBookings.length?{label:'Review bookings',run:()=>{go('reservations');later(openReservationModal)();}}:null;
    case 'Payment outstanding':{
      const ref=(String(n.text).match(/\(([A-Z]+-[\w-]+)\)/)||[])[1];
-     const r=ref&&reservations.find(x=>x.ref===ref);
+     const r=ref&&(bookingOf(ref)||reservations.find(x=>x.ref===ref));
      return r&&resBal(r)>0&&['Confirmed','Pending payment','Needs review'].includes(r.status)&&can('checkin')?{label:'Collect payment',run:()=>openReservationContext(r.ref)}:null;
    }
    case 'Room issue awaiting assessment':{
@@ -3215,6 +3741,11 @@ function rptPayments(){
        {title:'Collected by transaction type',sub:'Payments received (refunds excluded)',rows:byType.map(([k,v],i)=>({label:k,value:v,display:`${php(v)}  /  ${pct(v,collected)}`,color:RPT_SERIES[i%5]}))}
      );
      r.para(`Net collections = collected payments + refunds = ${php(collected)} + (${php(refunds)}) = ${php(collected+refunds)}.`,{bold:true,after:10});
+     const byRes=revenueByBooking(list);
+     r.section('Collections by reservation','One row per booking: a multi-room booking’s rooms are added together once',70);
+     r.table([{label:'Reservation',w:1.3},{label:'Guest',w:1.6},{label:'Rooms',w:0.6,align:'right'},{label:'Collected',w:1.2,align:'right'},{label:'Refunds',w:1.1,align:'right'},{label:'Net',w:1.2,align:'right'}],
+       byRes.map(e=>[e.ref,e.guest,String(e.rooms),php(e.collected),e.refunds?php(e.refunds):'—',php(e.net)]),
+       {contLabel:'Collections by reservation (continued)',total:[`${byRes.length} reservations`,'','',php(byRes.reduce((a,e)=>a+e.collected,0)),php(byRes.reduce((a,e)=>a+e.refunds,0)),php(byRes.reduce((a,e)=>a+e.net,0))]});
      r.section('Transaction detail','Newest first',70);
      r.table([{label:'Date and time',w:1.25},{label:'Reference',w:1.1},{label:'Guest',w:1.3},{label:'Room',w:0.55},{label:'Type',w:1.4},{label:'Method',w:1},{label:'Processed by',w:1.1},{label:'Amount',w:1.15,align:'right'}],
        list.map(t=>[fmtShortDT(t.when),t.ref,t.guest,t.room,t.type,t.method,t.staff,php(t.amount)]),
@@ -3237,7 +3768,12 @@ function rptSummary(d){
    ['Open work orders',d.maintenance.open,'Current'],
    ['Resolved work orders',d.maintenance.resolved,'All recorded work orders'],
    ['Low stock items',d.inventory.lowStock,'Current'],
-   ['Guest requests',d.guestRequests.total,'All recorded requests']
+   ['Guest requests',d.guestRequests.total,'All recorded requests'],
+   ...(d.reservations?[
+     ['Reservations',d.reservations.reservations,`Bookings with a stay in the last ${d.periodDays} days`],
+     ['Rooms booked',d.reservations.roomsBooked,'Rooms in those bookings'],
+     ['Group reservations',d.reservations.groupReservations,`${d.reservations.roomsInGroups} rooms · two or more per booking`],
+     ['Upcoming reservations',d.reservations.upcoming.reservations,`${d.reservations.upcoming.rooms} rooms · arriving after today`]]:[])
  ];
  const money3=[['Gross revenue',php(d.revenue.gross),`Last ${d.periodDays} days`],['Refunds',php(d.revenue.refunds),`Last ${d.periodDays} days`],['Net revenue',php(d.revenue.net),`Last ${d.periodDays} days`]];
  return {
@@ -3315,6 +3851,8 @@ const ACTIONS=[
  ['data-checkout-room',el=>openCheckoutFor(el.dataset.checkoutRoom)],
  ['data-open-res',el=>openReservationContext(el.dataset.openRes)],
  ['data-view-res',el=>viewReservation(el.dataset.viewRes)],
+ ['data-add-room',el=>openAddRoom(el.dataset.addRoom)],
+ ['data-remove-room',el=>removeRoomFlow(el.dataset.booking,el.dataset.removeRoom)],
  ['data-res-filter',el=>{$('reservationStatusFilter').value=$('reservationStatusFilter').value===el.dataset.resFilter?'all':el.dataset.resFilter;renderReservations();}],
  ['data-open-inspection',el=>openInspectionFor(el.dataset.openInspection)],
  ['data-open-ticket',el=>openTicketContext(el.dataset.openTicket)],

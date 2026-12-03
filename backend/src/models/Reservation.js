@@ -28,6 +28,13 @@ const ReservationSchema = new Schema({
   roomType: { type: String, required: true, enum: Object.keys(ROOM_TYPES) },
   room: { type: Schema.Types.ObjectId, ref: 'Room', default: null },
   roomNumber: { type: String, default: '' },                     // denormalised for display/history
+  // Multi-room bookings: every room is its own stay record (this schema), and the
+  // records of one booking share `group` (the first room's _id) and `groupRef`
+  // (the booking reference). Single-room reservations leave these empty.
+  group: { type: Schema.Types.ObjectId, ref: 'Reservation', default: null },
+  groupRef: { type: String, default: '' },
+  groupIndex: { type: Number, default: null },                   // 1 = first room of the booking
+  groupSize: { type: Number, default: null },
   adults: { type: Number, required: true, min: 1, max: 10 },
   kids: { type: Number, default: 0, min: 0, max: 10 },
   currency: { type: String, default: CURRENCY, enum: [CURRENCY] },
@@ -48,6 +55,7 @@ const ReservationSchema = new Schema({
 
 ReservationSchema.index({ status: 1, checkIn: 1 });
 ReservationSchema.index({ room: 1, status: 1 });
+ReservationSchema.index({ group: 1 });
 ReservationSchema.index({ 'guest.name': 1 });
 ReservationSchema.virtual('total').get(function () { return (this.charges || []).reduce((a, c) => a + c.amount, 0); });
 ReservationSchema.virtual('balance').get(function () { return this.total - (this.amountPaid || 0); });

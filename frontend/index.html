@@ -206,8 +206,9 @@
                 <div class="form-grid cols-3">
                   <label>Adults<input type="number" id="checkinAdults" min="1" value="2"></label>
                   <label>Children<input type="number" id="checkinKids" min="0" value="0"></label>
-                  <label>Assign room<select id="checkinRoom"></select></label>
+                  <label><span id="checkinRoomText">Assign room</span><select id="checkinRoom"></select></label>
                 </div>
+                <div class="form-grid cols-3 mt-4" id="checkinExtraRooms" hidden></div>
                 <p class="field-hint mt-4" id="checkinRoomHint"></p>
               </div>
               <div class="form-section">
@@ -240,10 +241,12 @@
             <div class="form-section">
               <p class="form-section-title"><svg class="icon sm"><use href="#i-bed"/></svg>Stay &amp; room</p>
               <div class="form-grid cols-3">
-                <label>Room type<select id="walkinType"><option value="Standard">Standard · 2 single beds</option><option value="Family">Family · 4 single beds</option></select></label>
+                <label><span id="walkinTypeText">Room type</span><select id="walkinType"><option value="Standard">Standard · 2 single beds</option><option value="Family">Family · 4 single beds</option></select></label>
                 <label>Available room<select id="walkinRoom"></select></label>
                 <label>Nights<input type="number" id="walkinNights" min="1" value="1"></label>
               </div>
+              <div id="walkinExtraRooms"></div>
+              <div class="room-rows-foot"><button type="button" class="btn btn-secondary btn-sm" id="walkinAddRoom"><svg class="icon sm"><use href="#i-plus"/></svg>Add another room</button><span class="field-hint" id="walkinCapacityHint" aria-live="polite"></span></div>
             </div>
             <div class="form-section">
               <p class="form-section-title"><svg class="icon sm"><use href="#i-wallet"/></svg>Payment <span class="field-hint">Room charge and security deposit are collected up front.</span></p>

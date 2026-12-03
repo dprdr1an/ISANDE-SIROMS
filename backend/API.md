@@ -62,7 +62,7 @@ value again returns the original record instead of creating a duplicate.
 
 | Method | Path | Who | Notes |
 |---|---|---|---|
-| GET | `/state` | any | Role-scoped snapshot used by the UI: rooms, reservations, tasks, tickets, requests, lost items, inventory, transactions, incidents, notifications, staff. Finance and guest contact data are sent to front desk/manager only. |
+| GET | `/state` | any | Role-scoped snapshot used by the UI: rooms, reservations, tasks, tickets, requests, lost items, inventory, transactions, incidents, notifications, staff. Finance and guest contact data are sent to front desk/manager only. Ledger rows include `booking` (the booking reference, so a multi-room booking's payments group together); online bookings include `rooms` when the channel sent a room list. |
 | GET | `/meta` | any | Room types/rates, deposit, enums, checklists, request catalog, page permissions |
 | POST | `/attendance/time-in` | any | Opens a shift (idempotent) |
 | POST | `/attendance/time-out` | any | Closes the open shift |
@@ -83,15 +83,36 @@ value again returns the original record instead of creating a duplicate.
 |---|---|---|---|
 | GET | `/reservations?q=&status=&source=` | page: reservations | |
 | GET | `/reservations/:ref` | page: reservations | Includes `charges`, `statusHistory`, `transactions` |
-| POST | `/reservations` | frontdesk | `{ guest, contact, checkIn, checkOut, roomType, adults, kids, method, amount, clientRequestId? }`. `amount` must be between the ₱1,000 deposit and the total. |
-| PATCH | `/reservations/:ref` | frontdesk | `{ guest?, contact?, adults?, kids?, markReviewed? }`. Pre-arrival bookings only. |
+| POST | `/reservations` | frontdesk | `{ guest, contact, checkIn, checkOut, roomType, adults, kids, method, amount, clientRequestId? }`, or for several rooms `rooms: [{ roomType, roomNumber? }]` instead of `roomType` (see *Multi-room bookings*). A `roomNumber` assigns that room now; it must be of that type and free for the dates. The guests must fit the rooms (422 `OVER_CAPACITY`). `amount` must be between the deposit (₱1,000 per room) and the total. |
+| PATCH | `/reservations/:ref` | frontdesk | `{ guest?, contact?, adults?, kids?, markReviewed? }`. Pre-arrival bookings only. On a multi-room booking the change applies to every room, and new guest counts are re-split over the rooms within their capacity. |
 | GET | `/reservations/online-bookings` | page: reservations | Pending channel bookings |
-| POST | `/reservations/online-bookings/:externalId/import` | frontdesk | Idempotent: importing twice returns the same reservation |
-| POST | `/reservations/walk-in` | frontdesk | `{ guest, contact, adults, kids, roomType, roomNumber, nights, method, amount, clientRequestId? }`. `amount` must equal stay + deposit. |
-| POST | `/reservations/:ref/check-in` | frontdesk | `{ roomNumber, adults, kids, method, amount }`. `amount` must equal the outstanding balance. The room must be available, of the booked type, and not reserved by an overlapping booking. |
-| POST | `/reservations/:ref/cancel` | frontdesk | `{ reason, refund?, method? }`. Cancels a booking that has not checked in (Confirmed, Pending payment, or Needs review). `reason`: 3–200 characters. `refund`: whole pesos from 0 to the amount paid (default 0); `method` is required when `refund` > 0, and the refund is written to the ledger as a negative `Refund` transaction. The rest of the amount paid is kept. Notifies the manager. Repeating the call returns 409 `ALREADY_DONE`. |
+| POST | `/reservations/online-bookings/:externalId/import` | frontdesk | Optional body `{ rooms: [{ roomType, roomNumber? }] }`: the rooms the channel booked first (their types can't change), then any rooms added by the front desk. Without a body the booked rooms are imported as they are. The guests must fit the rooms (422 `OVER_CAPACITY` — add a room). Imported as one reservation: booked rooms keep the channel's price and payment (a channel `rooms` list without per-room totals is split by nightly rate); added rooms are charged at the hotel rate and are due at check-in. The external reference, source and guest are kept on every room. Importing twice returns 409. |
+| POST | `/reservations/walk-in` | frontdesk | `{ guest, contact, adults, kids, roomType, roomNumber, nights, method, amount, clientRequestId? }`, or `rooms: [{ roomType, roomNumber }]` for several rooms. Every room must be available now. The guests must fit the rooms (422 `OVER_CAPACITY`). `amount` must equal every room's stay plus a deposit per room. |
+| POST | `/reservations/:ref/check-in` | frontdesk | `{ roomNumber, adults, kids, method, amount }`. `amount` must equal the outstanding balance. The room must be available and not reserved by an overlapping booking. Multi-room booking: `{ rooms: [{ ref, roomNumber }], adults, kids, method, amount }` with one entry for every room of the booking (any room's ref works in the URL); all rooms are checked in together, the guests must fit the chosen rooms, and `amount` must equal the booking's whole balance. |
+| POST | `/reservations/:ref/cancel` | frontdesk | `{ reason, refund?, method? }`. Cancels a booking that has not checked in (Confirmed, Pending payment, or Needs review). `reason`: 3–200 characters. `refund`: whole pesos from 0 to the amount paid (default 0); `method` is required when `refund` > 0, and the refund is written to the ledger as a negative `Refund` transaction. The rest of the amount paid is kept. Notifies the manager. Repeating the call returns 409 `ALREADY_DONE`. On a multi-room booking every room is cancelled; the refund can be up to the total paid for the booking and is taken from the rooms' payments, last room first. |
+| POST | `/reservations/:ref/rooms` | frontdesk | Add a room to a booking: `{ roomType, roomNumber?, adults?, kids?, method?, amount?, clientRequestId? }`. **Before check-in** the room joins the booking for its dates (room number optional, free for those dates); `adults`/`kids` are the booking's new totals, re-split over every room; front-desk bookings collect at least the room's ₱1,000 deposit (other sources: 0 to the room charge). **While in house** (some rooms checked in, none waiting) the room is checked in now for the nights left: an available room is required, `adults`/`kids` are its guests, and `amount` must equal its charge + ₱1,000 deposit. A single-room booking becomes a linked booking (the new room is `REF-2`, `REF-3`, …). Returns the new room. 409 once the booking is checked out or cancelled. |
+| POST | `/reservations/:ref/rooms/:roomRef/remove` | frontdesk | Remove a room that has not checked in: `{ reason, refund?, method?, adults?, kids? }`. The remaining rooms must sleep the guests (`adults`/`kids` can lower the totals; 422 `OVER_CAPACITY`). Of what was paid for the room, `refund` goes back to the guest (ledger `Refund`) and the rest is moved to the other rooms' balances; if they owe less, 422 `REFUND_REQUIRED` with `minimumRefund`. The room stays on file as Cancelled with its payments. A checked-in or checked-out room, or the last room of a booking, can't be removed (409). |
 | POST | `/reservations/:ref/checkout/start` | frontdesk | `{ method, amount, note? }`. Settles the room balance (exact amount), sets the booking to **Pending Room Inspection**, and creates the inspection and a housekeeping inspection task. |
 | POST | `/reservations/:ref/checkout/complete` | frontdesk | `{ method, amount }`. Requires a completed inspection. `amount` must equal the damage charge still due. Records the damage charge, deposit refund/forfeit and incident payments. The room goes to `cleaning`. Returns `{ reservation, settlement }`. |
+
+### Multi-room bookings
+
+A booking can hold up to 5 rooms (`MAX_ROOMS_PER_BOOKING`). It is stored as **one reservation record per room**, the same shape as a single-room reservation, linked by:
+
+| Field | Meaning |
+|---|---|
+| `group` | `_id` of the booking's first room record (the first room points at itself) |
+| `groupRef` | the booking reference, e.g. `SSR-2026-0731` |
+| `groupIndex` | 1 … n, the room's position in the booking |
+| `groupSize` | n, the number of rooms |
+
+The first room keeps the booking reference; the others get `-2`, `-3`, … (`SSR-2026-0731-2`). Single-room bookings leave these fields empty, so existing records are unchanged. API responses carry `groupId`, `groupRef`, `groupIndex` and `groupSize` (and room stays in `/state` carry `groupRef`, `groupIndex`, `groupSize`) only for multi-room bookings.
+
+Created, paid, checked in, edited and cancelled as one booking. Rooms can be added later (`POST /reservations/:ref/rooms`) and rooms that have not checked in can be removed (`…/rooms/:roomRef/remove`); a removed room stays on file as `Cancelled`, linked to the booking, and every other operation works on the rooms still in it (including when the first room — the one carrying the booking reference — was removed). Each room has its own occupancy, folio, ₱1,000 security deposit and checkout inspection, so rooms check out one at a time through the usual `/checkout/start` and `/checkout/complete` calls with that room's ref.
+
+Guests are split over the rooms: one adult per room first, then each room is filled to its capacity in order. Too many guests for the rooms → 422 with `details.code` `OVER_CAPACITY` (and `guests`, `capacity`); fewer adults than rooms → `ADULT_PER_ROOM`; the same room twice → `DUPLICATE_ROOM`. Capacity is enforced for new front-desk reservations and walk-ins, single-room ones included; imported online bookings and single-room check-ins keep the advisory warning.
+
+A front-desk payment is spread over the rooms: each room's deposit first, then room by room. Each room's share is written to the ledger under that room's ref.
 
 Booking status flow:
 
@@ -176,7 +197,7 @@ Every damage-reporting path creates work orders the same way: the housekeeper's 
 | GET | `/transactions?range=today\|7\|30\|all\|custom&from=&to=&method=&type=&reservation=` | frontdesk, manager | The ledger is append-only. There is no edit or delete endpoint. |
 | GET | `/notifications` | any | Role-targeted, with per-user `unread` |
 | POST | `/notifications/:id/read`, `/notifications/read-all` | any | |
-| GET | `/reports/summary?days=7\|30` | manager | Occupancy, revenue by method/type, housekeeping, maintenance, requests, inspections, deposits. The UI's CSV export is built from this. |
+| GET | `/reports/summary?days=7\|30` | manager | `reservations` counts bookings, not room records: `reservations` (bookings with a stay in the period), `roomsBooked`, `groupReservations` (2+ rooms), `roomsInGroups`, `upcoming {reservations, rooms}`, `bySource`. `revenue.reservationsPaid` = bookings with payments in the period. Rooms removed from a booking and cancelled bookings are left out. Occupancy, revenue by method/type, housekeeping, maintenance, requests, inspections, deposits. The UI's CSV export is built from this. |
 | GET | `/users/staff` | supervisor, manager | Names and roles for assignment pickers. No credentials. |
 
 ## Example (curl)

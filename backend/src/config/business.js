@@ -26,6 +26,8 @@ const ROOM_TYPES = {
   Family: { beds: '4 single beds', cap: 4, rate: 2600 }
 };
 const ROOM_STATUSES = ['available', 'occupied', 'cleaning', 'maintenance'];
+// A booking can hold several rooms; each room needs at least one adult.
+const MAX_ROOMS_PER_BOOKING = 5;
 const DEPOSIT = 1000;
 const CURRENCY = 'PHP';
 
@@ -77,7 +79,7 @@ const INVENTORY_CATEGORIES = ['Linen', 'Guest supplies', 'Cleaning supplies', 'E
 const INVENTORY_MOVEMENTS = ['Stock received', 'Stock used', 'Physical count', 'Damaged / written off'];
 
 module.exports = {
-  ROLES, ROLE_LABELS, PAGE_PERMISSIONS, ROOM_TYPES, ROOM_STATUSES, DEPOSIT, CURRENCY,
+  ROLES, ROLE_LABELS, PAGE_PERMISSIONS, ROOM_TYPES, ROOM_STATUSES, MAX_ROOMS_PER_BOOKING, DEPOSIT, CURRENCY,
   BOOKING_STATUSES, PRE_ARRIVAL, BOOKING_SOURCES, PAYMENT_METHODS, LEDGER_METHODS, TRANSACTION_TYPES,
   TASK_FLOW, TASK_TYPES, TASK_PRIORITIES, INSPECT_CHECKS, CHECKOUT_INSPECT_CHECKS, REPAIR_CHECKS,
   INCIDENT_CATEGORIES, INCIDENT_STATUSES,
