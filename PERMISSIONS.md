@@ -17,7 +17,7 @@ Staff IDs are the development accounts created by `npm run seed`.
 | Reservations | ✓ | | | | ✓ |
 | Rooms | ✓ | ✓ | ✓ | ✓ | ✓ |
 | Housekeeping | | ✓ | ✓ | | ✓ |
-| Inspections | ✓ | ✓ | ✓ | | ✓ |
+| Checkout Inspections | ✓ | ✓ | ✓ | | ✓ |
 | Incidents | ✓ | | ✓ | | ✓ |
 | Maintenance | | | ✓ | ✓ | ✓ |
 | Guest Requests | ✓ | ✓ | ✓ | | ✓ |

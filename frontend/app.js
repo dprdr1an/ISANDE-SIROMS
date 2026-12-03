@@ -496,7 +496,7 @@ const PAGE_META={
  reservations:['Reservations','Bookings from connected sites and reservations taken at the front desk.'],
  rooms:['Rooms','Live status of every room. Standard rooms sleep 2, family rooms sleep 4.'],
  checkin:['Front Desk','Check in a reservation, register a walk-in, or check a guest out.'],
- housekeeping:['Housekeeping','Every room from assignment through supervisor inspection.'],
+ housekeeping:['Housekeeping','Cleaning tasks, from assignment to the supervisor\'s cleaning check.'],
  inspection:['Checkout Inspections','Rooms inspected by housekeeping before a guest can be checked out.'],
  incidents:['Incident Reports','Damages, missing items and incidents raised during checkout inspections.'],
  maintenance:['Maintenance','Work orders assessed by the supervisor and assigned to technicians.'],
@@ -644,7 +644,7 @@ function fdDash(){
    actionItems.length?listOf(actionItems):empty('Nothing is waiting on the desk.','All balances are settled and no inspections are pending.',{compact:true,ok:true}),'',{flush:actionItems.length>0,icon:'alert-circle',count:actionItems.length,attn:true});
  const pipeline=card('Checkout inspections','Today’s inspection and deposit activity',
    rows([['Rooms pending inspection',insp.length],['Pending damage payments',dmg.length],['Deposit refunds today',`${money(refunds.reduce((a,t)=>a+Math.abs(t.amount),0))} · ${refunds.length} returned`]]),
-   viewAll('inspection','Inspections'),{icon:'shield'});
+   viewAll('inspection','Checkout inspections'),{icon:'shield'});
  const occupancy=card('Room availability','Live status across all floors',roomStatusBar(),viewAll('rooms','Room board'),{icon:'grid'});
  const requests=card('Guest requests','Items awaiting delivery',
    openReq.length?listOf(openReq.map(r=>listItem({lead:r.room,title:r.items.map(i=>`${esc(i.name)} ×${i.qty}`).join(', '),sub:`${esc(r.guest)} · ${fmtTime(r.createdAt)}`,meta:chip(r.status,REQ_TONE[r.status],{dot:true})}))):empty('No open guest requests.','',{compact:true,ok:true}),
@@ -679,7 +679,7 @@ function hkDash(){
    viewAll('housekeeping','Task board'),{flush:true,icon:'sparkle',count:open.length});
  const inspCard=insp.length?card('Checkout inspections','Inspect these rooms before the guest can check out',
    listOf(insp.map(r=>listItem({lead:r.n,leadTone:'warning',title:esc(r.stay.guest),sub:`${r.stay.ref} · departing · deposit ${money(r.stay.deposit||0)}`,actions:`<button class="btn btn-primary btn-sm" data-inspect-room="${r.n}" type="button">Inspect</button>`}))),
-   viewAll('inspection','All inspections'),{flush:true,icon:'clipboard',count:insp.length,attn:true}):'';
+   viewAll('inspection','All checkout inspections'),{flush:true,icon:'clipboard',count:insp.length,attn:true}):'';
  const progress=card('Shift progress','How far along your rooms are',
    progressRow('Approved by supervisor',by('Completed').length,mine.length)+progressRow('Started',mine.filter(t=>t.status!=='Assigned').length,mine.length)
    +`<div class="callout info mt-4">${icon('info','sm')}<span>Rooms only become available once your supervisor approves the inspection.</span></div>`,'',{icon:'trend'});
@@ -715,7 +715,7 @@ function svDash(){
    {label:'Low stock items',value:low.length,sub:`${restock.length} restock request${restock.length===1?'':'s'} open`,icon:'package',attn:low.length>0,attr:'data-go="inventory"'}
  ]);
  const queue=card('Inspection queue','Approve a room before it goes back into service',
-   inspect.length?listOf(inspect.map(t=>listItem({lead:t.room,leadTone:'info',title:`${esc(t.type)}`,sub:`Submitted by ${esc(t.staff)}${t.submittedAt?` · ${fmtTime(t.submittedAt)}`:''}${t.reworked?' · re-submitted':''}`,actions:`<button class="btn btn-primary btn-sm" data-inspect="${t.id}" type="button">Inspect</button>`}))):empty('No rooms waiting for inspection.','',{compact:true,ok:true}),
+   inspect.length?listOf(inspect.map(t=>listItem({lead:t.room,leadTone:'info',title:`${esc(t.type)}`,sub:`Submitted by ${esc(t.staff)}${t.submittedAt?` · ${fmtTime(t.submittedAt)}`:''}${t.reworked?' · re-submitted':''}`,actions:`<button class="btn btn-primary btn-sm" data-inspect="${t.id}" type="button">Check cleaning</button>`}))):empty('No rooms waiting for inspection.','',{compact:true,ok:true}),
    viewAll('housekeeping','Task board'),{flush:inspect.length>0,icon:'clipboard',count:inspect.length,attn:true});
  const unas=card('Awaiting assignment','Created automatically after checkouts and transfers',
    unassigned.length?listOf(unassigned.map(t=>listItem({lead:t.room,leadTone:'warning',title:esc(t.type),sub:esc(t.note||'No note'),meta:prioTag(t.priority),actions:`<button class="btn btn-primary btn-sm" data-reassign="${t.id}" type="button">Assign</button>`}))):empty('Every room has a housekeeper.','',{compact:true,ok:true}),
@@ -725,7 +725,7 @@ function svDash(){
    viewAll('maintenance','Maintenance'),{flush:assess.length>0,icon:'tool',count:assess.length,attn:true});
  const checkoutCard=checkout.length?card('Checkout inspections','Guests waiting on a room inspection before checkout',
    listOf(checkout.map(t=>{const rm=rooms.find(x=>x.n===t.room);return listItem({lead:t.room,leadTone:'warning',title:esc(rm&&rm.stay?rm.stay.guest:'Guest'),sub:esc(t.note),actions:rm&&rm.stay?`<button class="btn btn-primary btn-sm" data-inspect-room="${t.room}" type="button">Inspect</button>`:''});})),
-   viewAll('inspection','Inspections'),{flush:true,icon:'shield',count:checkout.length,attn:true}):'';
+   viewAll('inspection','Checkout inspections'),{flush:true,icon:'shield',count:checkout.length,attn:true}):'';
  const workload=card('Team workload','Balance new assignments across the team',workloadBars(),`<button class="link-btn" data-dash-assign="1" type="button">Assign${icon('chevron-right','xs')}</button>`,{icon:'users'});
  const perf=card('Cleaning performance','Quality and throughput this shift',
    progressRow('Rooms completed',completed.length,tasks.length)+progressRow('Passed first inspection',firstPass,completed.length||1)
@@ -1155,7 +1155,7 @@ function openRoomDrawer(n){
    if(r.status==='available')foot.push(`<button class="btn btn-primary" data-walkin-room="${n}" type="button">${icon('user-plus','sm')}Register walk-in here</button>`);
  }
  if(s&&s.inspStatus==='pending'&&isRole('housekeeper','supervisor'))foot.push(`<button class="btn btn-primary" data-inspect-room="${n}" type="button">${icon('clipboard','sm')}Start inspection</button>`);
- if(role==='supervisor'&&task&&task.status==='Ready for Inspection')foot.push(`<button class="btn btn-primary" data-inspect="${task.id}" type="button">Inspect cleaning</button>`);
+ if(role==='supervisor'&&task&&task.status==='Ready for Inspection')foot.push(`<button class="btn btn-primary" data-inspect="${task.id}" type="button">Check cleaning</button>`);
  if(role==='supervisor'&&!s&&!task&&!inspTask&&['cleaning','available'].includes(r.status))foot.push(`<button class="btn btn-secondary" data-assign-room="${n}" type="button">${icon('plus','sm')}Assign task</button>`);
  if(role==='supervisor'&&task&&task.status!=='Completed')foot.push(`<button class="btn btn-secondary" data-reassign="${task.id}" type="button">${task.staff==='Unassigned'?'Assign housekeeper':'Reassign'}</button>`);
  if(role==='housekeeper'&&task&&task.staff===currentUser.name&&['Assigned','In Progress'].includes(task.status))foot.push(`<button class="btn btn-primary" data-task-advance="${task.id}" type="button">${task.status==='Assigned'?'Start cleaning':'Submit for inspection'}</button>`);
@@ -1543,7 +1543,7 @@ function taskActions(t,size='btn-sm'){
  }
  if(r==='supervisor'){
    let out='';
-   if(t.status==='Ready for Inspection')out+=`<button class="btn btn-primary ${size}" data-inspect="${t.id}" type="button">Inspect</button>`;
+   if(t.status==='Ready for Inspection')out+=`<button class="btn btn-primary ${size}" data-inspect="${t.id}" type="button">Check cleaning</button>`;
    if(t.status!=='Completed')out+=`<button class="btn btn-secondary ${size}" data-reassign="${t.id}" type="button">${t.staff==='Unassigned'?'Assign':'Reassign'}</button>`;
    return out||`<span class="await-note ok-text">${icon('check-circle','sm')}Approved</span>`;
  }
@@ -1557,7 +1557,7 @@ function myTaskRow(t){
    <div style="min-width:0"><div class="task-top" style="justify-content:flex-start;flex-wrap:wrap"><strong>${esc(t.type)}</strong>${taskChip(t.status)}${/high|urgent/i.test(t.priority)?prioTag(t.priority):''}</div>
      <p class="task-note" style="margin-top:4px">${esc(t.note||'No special instructions.')}</p>
      ${t.status==='In Progress'&&t.inspection?taskFeedback(t):''}</div>
-   <div class="mt-actions">${taskActions(t,'btn-lg')}${t.status==='In Progress'&&currentUser.role==='housekeeper'?`<button class="btn btn-ghost btn-sm" data-report-room="${t.room}" type="button">${icon('flag','sm')}Report issue</button>`:''}</div>
+   <div class="mt-actions">${taskActions(t,'btn-lg')}</div>
    ${t.status==='In Progress'?`<details class="checks-ref"><summary>${icon('clipboard','sm')}What the supervisor will check</summary><ul>${INSPECT_CHECKS.map(c=>`<li>${icon('check','xs')}${c}</li>`).join('')}</ul></details>`:''}
  </div>`;
 }
@@ -1573,19 +1573,23 @@ function taskCard(t){
 }
 function renderTasks(){
  const isHk=currentUser.role==='housekeeper';
- setPageSubtitle('housekeeping',isHk?`Your assigned rooms, ${firstName(currentUser.name)}. Move each one through the workflow as you go.`:'Every room from assignment through supervisor inspection. Only the supervisor can approve a room.');
- const visible=isHk?myTasks():tasks;
+ setPageSubtitle('housekeeping',isHk?`Your assigned rooms, ${firstName(currentUser.name)}. Move each one through the workflow as you go.`:'Cleaning tasks, from assignment to the supervisor\'s cleaning check. Only the supervisor can approve a room.');
+ // Checkout inspections live on the Checkout Inspections page; this page is cleaning only.
+ const visible=(isHk?myTasks():tasks).filter(t=>t.kind!=='inspection');
  const hint={Assigned:'not started','In Progress':'being cleaned','Ready for Inspection':'awaiting approval',Completed:'approved'};
  const label={Assigned:'Assigned','In Progress':'In progress','Ready for Inspection':'Ready for inspection',Completed:'Completed'};
  $('hkStats').innerHTML=`<div class="pipeline">${TASK_FLOW.map(s=>{const n=visible.filter(t=>t.status===s).length;return `<div class="pipe${s==='Ready for Inspection'&&n&&currentUser.role==='supervisor'?' attn':''}"><span class="pipe-label">${label[s]}</span><span class="pipe-value">${n}</span><span class="pipe-sub">${hint[s]}</span></div>`;}).join('')}</div>`;
  $('workloadPanel').innerHTML=currentUser.role==='supervisor'||currentUser.role==='manager'
    ? `<div style="margin-bottom:16px">${card('Team workload','Assign new rooms to whoever has the lightest load',workloadBars(),currentUser.role==='supervisor'?`<button class="btn btn-secondary btn-sm" data-dash-assign="1" type="button">${icon('plus','sm')}Assign</button>`:'',{icon:'users'})}</div>`
    :'';
+ // Pointer to checkout inspections waiting elsewhere, so nobody misses them.
+ const waitingCheckout=can('inspection')?inspectionRooms().length:0;
+ const checkoutNote=waitingCheckout?`<div class="callout info" style="margin-bottom:16px;align-items:center">${icon('clipboard','sm')}<span class="grow">${plural(waitingCheckout,'guest')} checking out ${waitingCheckout===1?'needs':'need'} a room inspection. Checkout inspections are on their own page.</span><button class="btn btn-secondary btn-sm" data-go="inspection" type="button">Open Checkout Inspections</button></div>`:'';
  if(isHk){
    const groups=[['Assigned','To do'],['In Progress','In progress'],['Ready for Inspection','Waiting for inspection'],['Completed','Approved']];
-   $('housekeepingBoard').innerHTML=visible.length?groups.map(([s,l])=>{const items=visible.filter(t=>t.status===s);if(!items.length)return '';return `<h2 class="section-title">${l} <span class="card-count">${items.length}</span></h2><div class="my-tasks">${items.map(myTaskRow).join('')}</div>`;}).join(''):`<div class="card">${empty('No rooms assigned to you yet.','Your supervisor assigns rooms after checkouts.',{icon:'sparkle'})}</div>`;
+   $('housekeepingBoard').innerHTML=checkoutNote+(visible.length?groups.map(([s,l])=>{const items=visible.filter(t=>t.status===s);if(!items.length)return '';return `<h2 class="section-title">${l} <span class="card-count">${items.length}</span></h2><div class="my-tasks">${items.map(myTaskRow).join('')}</div>`;}).join(''):`<div class="card">${empty('No rooms assigned to you yet.','Your supervisor assigns rooms after checkouts.',{icon:'sparkle'})}</div>`);
  }else{
-   $('housekeepingBoard').innerHTML=`<div class="board">${TASK_FLOW.map(col=>{
+   $('housekeepingBoard').innerHTML=checkoutNote+`<div class="board">${TASK_FLOW.map(col=>{
      const items=visible.filter(t=>t.status===col);
      return `<section class="board-col" aria-label="${label[col]}"><div class="board-col-head"><h2>${taskChip(col)}</h2><span class="card-count">${items.length}</span></div>${items.map(taskCard).join('')||`<div class="board-empty">No rooms here.</div>`}</section>`;
    }).join('')}</div>`;
@@ -1839,7 +1843,7 @@ function openInspect(id,resume){
  const t=tasks.find(x=>x.id===id);if(!t)return;
  if(typeof resume!=='object'||!resume)resume=null;
  $('inspectTaskId').value=id;
- $('inspectTitle').textContent=`Inspect Room ${t.room}`;
+ $('inspectTitle').textContent=`Check cleaning · Room ${t.room}`;
  $('inspectDesc').innerHTML=`${esc(t.type)} by <strong>${esc(t.staff)}</strong>${t.reworked?' · re-submitted after recleaning':''}. Tick each item as you verify it — approval needs every item to pass.`;
  $('inspectChecklist').innerHTML=INSPECT_CHECKS.map((c,i)=>`<label class="check-row"><input type="checkbox" class="inspect-check" data-c="${i}"> ${c}</label>${repairAskHtml('inspect',c,i)}`).join('');
  $('inspectNote').value=resume?resume.note:'';
@@ -1946,8 +1950,8 @@ function openAssignModal(taskId,roomNo){
 function showCleaningHistory(){
  $('modalTitle').textContent='Cleaning history';
  $('modalDesc').textContent='Rooms approved by the housekeeping supervisor.';$('modalDesc').classList.remove('hidden');
- const done=tasks.filter(t=>t.status==='Completed');
- $('modalContent').innerHTML=done.length?`<div class="card flush"><div class="table-wrap"><table class="data responsive"><thead><tr><th>Room</th><th>Task</th><th>Housekeeper</th><th>Inspection</th><th>Notes</th></tr></thead><tbody>${done.map(t=>`<tr><td class="primary-cell" data-label="Room"><span class="cell-main">Room ${t.room}</span></td><td data-label="Task">${esc(t.type)}</td><td data-label="Housekeeper">${esc(t.staff)}</td><td data-label="Inspection">${t.kind==='inspection'?chip(t.inspection?.result||'Inspected','info'):chip(t.inspection?.reworked?'Passed after recleaning':'Passed first time',t.inspection?.reworked?'warning':'success',{dot:true})}</td><td data-label="Notes">${esc(t.inspection?.note)||'—'}</td></tr>`).join('')}</tbody></table></div></div>`:empty('No completed rooms yet.');
+ const done=tasks.filter(t=>t.status==='Completed'&&t.kind!=='inspection');
+ $('modalContent').innerHTML=done.length?`<div class="card flush"><div class="table-wrap"><table class="data responsive"><thead><tr><th>Room</th><th>Task</th><th>Housekeeper</th><th>Inspection</th><th>Notes</th></tr></thead><tbody>${done.map(t=>`<tr><td class="primary-cell" data-label="Room"><span class="cell-main">Room ${t.room}</span></td><td data-label="Task">${esc(t.type)}</td><td data-label="Housekeeper">${esc(t.staff)}</td><td data-label="Inspection">${chip(t.inspection?.reworked?'Passed after recleaning':'Passed first time',t.inspection?.reworked?'warning':'success',{dot:true})}</td><td data-label="Notes">${esc(t.inspection?.note)||'—'}</td></tr>`).join('')}</tbody></table></div></div>`:empty('No completed rooms yet.');
  openBackdrop('modalBackdrop');
 }
 
@@ -2206,11 +2210,29 @@ function openTicketUpdate(id){
  $('maintenanceEta').value=t.eta||isoLocal(new Date(Date.now()+864e5));
  $('maintenanceParts').value=t.parts||'';
  $('maintenanceNotes').value='';clearValidation($('maintenanceUpdateForm'));
- const r=rooms.find(x=>x.n===t.room);
- $('maintenanceAvailHint').textContent=r&&r.stay?`Room ${t.room} has a guest in it, so its availability won't change.`:`Room ${t.room} is currently ${ROOM_LABEL[r?.status]||'—'}. Availability only changes rooms with no guest in them.`;
+ // "No change" keeps the room as it is, so a progress update never takes a room in
+ // service offline by accident. Marking the repair Resolved on a room that is still
+ // offline suggests sending it to housekeeping (it can be changed).
+ $('maintenanceAvailability').value='No change';delete $('maintenanceAvailability').dataset.touched;
+ $('maintenanceAvailability').onchange=()=>{$('maintenanceAvailability').dataset.touched='1';syncAvailHint(t);};
+ $('maintenanceStatus').onchange=()=>{
+   const r=rooms.find(x=>x.n===t.room);
+   if(!$('maintenanceAvailability').dataset.touched)$('maintenanceAvailability').value=$('maintenanceStatus').value==='Resolved'&&r&&!r.stay&&r.status==='maintenance'?'Send to housekeeping':'No change';
+   syncAvailHint(t);
+ };
+ syncAvailHint(t);
  openBackdrop('maintenanceUpdateBackdrop');
 }
 const SOURCE_SHORT={cleaning:' while cleaning',inspection:' at the cleaning inspection',checkout:' at the checkout inspection'};
+function syncAvailHint(t){
+ const r=rooms.find(x=>x.n===t.room),a=$('maintenanceAvailability').value;
+ const now=ROOM_LABEL[r?.status]||'—';
+ $('maintenanceAvailHint').textContent=r&&r.stay?`Room ${t.room} has a guest in it, so its availability won't change.`
+   :a==='No change'?`Room ${t.room} stays ${now}.${$('maintenanceStatus').value==='Resolved'&&r&&r.status==='maintenance'?' It is still offline: choose Send to housekeeping or Return to available if the repair is done.':''}`
+   :a==='Keep room offline'?`Room ${t.room} (now ${now}) is taken offline for maintenance until a later update.`
+   :a==='Send to housekeeping'?`Room ${t.room} (now ${now}) goes to housekeeping for cleaning and becomes available once the supervisor approves it.`
+   :`Room ${t.room} (now ${now}) becomes available straight away.`;
+}
 function ticketCard(t){
  const step=TICKET_ACTIVE.indexOf(t.status);
  const late=t.eta&&t.stage!=='resolved'&&new Date(t.eta)<new Date();
@@ -2258,7 +2280,11 @@ function renderTickets(){
  ].filter(Boolean));
  // Supervisor assessment queue
  const assess=tickets.filter(t=>t.stage==='assessment');
- $('assessmentQueue').innerHTML=(isSup&&assess.length)?`<div style="margin-bottom:16px">${card('Awaiting your assessment','Set priority and room impact before forwarding to maintenance',
+ // The queue above the list is where the supervisor assesses; the list below then shows
+ // the other open work orders so nothing appears twice. The "Awaiting assessment"
+ // filter shows them in the list instead (and hides the queue).
+ const showQueue=isSup&&assess.length>0&&sf!=='open';
+ $('assessmentQueue').innerHTML=showQueue?`<div style="margin-bottom:16px">${card('Awaiting your assessment','Set priority and room impact before forwarding to maintenance',
    listOf(assess.map(t=>listItem({lead:t.room,leadTone:'warning',title:esc(t.issue),sub:`${t.category} · reported by ${esc(t.reportedBy)} · ${fmtDT(t.reportedAt)}`,actions:`<button class="btn btn-primary btn-sm" data-assess="${t.id}" type="button">Assess</button>`}))),'',{flush:true,icon:'alert-circle',count:assess.length,attn:true})}</div>`:'';
  const segOpts=[{value:'all',label:'All open',count:openTickets().length},{value:'open',label:'Awaiting assessment',count:assessN}];
  segOpts.push({value:'active',label:'In progress',count:tickets.filter(t=>t.stage==='assigned').length},{value:'Resolved',label:'Resolved',count:tickets.filter(t=>t.stage==='resolved').length});
@@ -2266,12 +2292,13 @@ function renderTickets(){
  // Main queue — maintenance staff see everything reported; they can only update forwarded work orders
  let list=tickets.filter(t=>t.stage!=='resolved');
  if(sf==='open')list=list.filter(t=>t.stage==='assessment');
+ else if(sf==='all'&&showQueue)list=list.filter(t=>t.stage!=='assessment');
  else if(sf==='active')list=list.filter(t=>t.stage==='assigned');
  else if(sf==='Resolved')list=tickets.filter(t=>t.stage==='resolved');
  if(pf!=='all')list=list.filter(t=>t.priority===pf);
  if(cf!=='all')list=list.filter(t=>t.category===cf);
  list=[...list].sort(pri);
- $('ticketList').innerHTML=list.map(ticketCard).join('')||`<div class="card">${empty('No work orders match these filters.','Resolved work orders are under the Resolved filter.',{icon:'tool'})}</div>`;
+ $('ticketList').innerHTML=list.map(ticketCard).join('')||`<div class="card">${showQueue&&sf==='all'&&pf==='all'&&cf==='all'?empty('No other open work orders.','Issues awaiting your assessment are listed above.',{icon:'tool'}):empty('No work orders match these filters.','Resolved work orders are under the Resolved filter.',{icon:'tool'})}</div>`;
  // Repair history
  const resolved=tickets.filter(t=>t.stage==='resolved');
  $('repairHistoryPanel').innerHTML=`<div class="card-head"><div><div class="card-title">${icon('history','sm')}Repair history</div><p class="card-sub">Completed work orders and the parts used</p></div></div>`+
@@ -3381,7 +3408,6 @@ function wire(){
 
  // Housekeeping
  $('assignHousekeepingTask').onclick=()=>openAssignModal();
- $('reportMaintenance').onclick=()=>openIssueModal();
  $('cleaningHistoryBtn').onclick=showCleaningHistory;
  $('assignTaskForm').onsubmit=async e=>{
    e.preventDefault();

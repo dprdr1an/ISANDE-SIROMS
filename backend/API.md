@@ -130,7 +130,7 @@ Booking status flow:
 | GET | `/maintenance/:id` | page: maintenance | |
 | POST | `/maintenance` | housekeeper, supervisor | `{ roomNumber, category, description, item?, notes?, priority?, clientRequestId? }`. Creates a work order awaiting assessment. The reporter is always the signed-in user; any reporter fields in the body are ignored. `priority` is the reporter's suggestion (`suggestedPriority`); the supervisor sets the real priority when assessing. A repeated `clientRequestId` returns the same ticket. If the room already has an open work order for the same issue (or `existingTicketId` names one), the report is added to it: 200 with `reused: true` instead of 201. |
 | POST | `/maintenance/:id/assess` | supervisor | `{ priority, impact, technicianId, note? }`. `impact: "Room must be taken offline"` sets a vacant room to `maintenance`. |
-| POST | `/maintenance/:id/updates` | maintenance | `{ status, availability, eta, parts?, notes }`. `availability` is one of `Keep room offline`, `Send to housekeeping` or `Return to available`. `Return to available` is refused while a housekeeping task is open. |
+| POST | `/maintenance/:id/updates` | maintenance | `{ status, availability, eta, parts?, notes }`. `availability` is one of `No change` (leaves the room as it is; the screen's default), `Keep room offline`, `Send to housekeeping` or `Return to available`. `Return to available` is refused while a housekeeping task is open. Rooms with a guest in them never change. |
 
 ### Work orders from damage reports
 

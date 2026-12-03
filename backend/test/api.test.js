@@ -778,6 +778,26 @@ test('O. automatic maintenance tickets: both roles, both inspection types, no du
   });
 });
 
+/* ---------------- TEST P: technician room availability ---------------- */
+test('P. technician room availability: "No change" leaves the room as it is', async () => {
+  // Room 303 is empty and back in service after test O; its curtain-rod work order is assessed.
+  const t = (await state(mt)).tickets.find(x => x.room === '303' && x.item === 'Curtain rod' && x.stage === 'assigned');
+  assert.ok(t, 'assessed work order for Room 303');
+  assert.equal((await room(fd, '303')).status, 'available');
+  const up = (status, availability) => mt.post(`/api/maintenance/${t.id}/updates`, { status, availability, eta: '2030-01-01T10:00', notes: `${status} update` });
+  assert.equal((await up('Diagnosis in progress', 'Sometimes')).status, 400, 'unknown availability option is rejected');
+  assert.equal((await up('Diagnosis in progress', 'No change')).status, 200);
+  assert.equal((await room(fd, '303')).status, 'available', 'a progress update with "No change" keeps the room in service');
+  assert.equal((await up('Repair in progress', 'Keep room offline')).status, 200);
+  assert.equal((await room(fd, '303')).status, 'maintenance', '"Keep room offline" still takes it offline');
+  assert.equal((await up('Testing', 'No change')).status, 200);
+  assert.equal((await room(fd, '303')).status, 'maintenance', '"No change" keeps an offline room offline');
+  const done = await up('Resolved', 'Return to available');
+  assert.equal(done.status, 200); assert.equal(done.data.stage, 'resolved'); assert.equal(done.data.reportedBy, 'Liza Mendoza');
+  assert.equal((await room(fd, '303')).status, 'available');
+  assert.equal(done.data.history.filter(h => / update$/.test(h.what)).length, 4, 'each update is in the history');
+});
+
 /* ---------------- TEST N: role permissions & session switching ---------------- */
 test('N. role permissions match the page map; switching accounts does not leak', async t => {
   await t.test('page APIs answer only the roles that have the page', async () => {

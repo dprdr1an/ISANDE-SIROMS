@@ -81,7 +81,7 @@
   --row-pad-y:12px; --row-pad-x:16px;
 
   /* Shell */
-  --sidebar-w:248px; --sidebar-w-collapsed:72px; --topbar-h:60px;
+  --sidebar-w:264px; --sidebar-w-collapsed:72px; --topbar-h:60px;
   --content-max:1440px; --content-pad:32px;
 
   /* Overlays */

@@ -133,7 +133,7 @@
       <div class="nav-group">
         <p class="nav-label">Room operations</p>
         <button class="nav-item" data-page="housekeeping" title="Housekeeping"><svg class="icon"><use href="#i-sparkle"/></svg><span class="nav-text">Housekeeping</span><span class="nav-badge" data-badge="housekeeping"></span></button>
-        <button class="nav-item" data-page="inspection" data-pages="inspection incidents" title="Inspections"><svg class="icon"><use href="#i-clipboard"/></svg><span class="nav-text">Inspections</span><span class="nav-badge" data-badge="inspection"></span></button>
+        <button class="nav-item" data-page="inspection" data-pages="inspection incidents" title="Checkout Inspections"><svg class="icon"><use href="#i-clipboard"/></svg><span class="nav-text">Checkout Inspections</span><span class="nav-badge" data-badge="inspection"></span></button>
         <button class="nav-item" data-page="maintenance" title="Maintenance"><svg class="icon"><use href="#i-tool"/></svg><span class="nav-text">Maintenance</span><span class="nav-badge" data-badge="maintenance"></span></button>
       </div>
       <div class="nav-group">
@@ -328,7 +328,6 @@
         <div class="page-head-text"><h1 class="page-title">Housekeeping</h1><p class="page-sub"></p></div>
         <div class="page-head-actions">
           <button class="btn btn-secondary" id="cleaningHistoryBtn" type="button"><svg class="icon sm"><use href="#i-history"/></svg>Cleaning history</button>
-          <button class="btn btn-secondary housekeeper-only" id="reportMaintenance" type="button"><svg class="icon sm"><use href="#i-flag"/></svg>Report maintenance issue</button>
           <button class="btn btn-primary supervisor-only" id="assignHousekeepingTask" type="button"><svg class="icon sm"><use href="#i-plus"/></svg>Assign task</button>
         </div>
       </header>
@@ -340,7 +339,7 @@
     <!-- CHECKOUT INSPECTIONS -->
     <section id="inspection" class="page">
       <header class="page-head"><div class="page-head-text"><h1 class="page-title">Checkout Inspections</h1><p class="page-sub"></p></div></header>
-      <div class="tabs sibling-tabs" data-siblings="inspection" role="tablist" aria-label="Inspections and incidents"></div>
+      <div class="tabs sibling-tabs" data-siblings="inspection" role="tablist" aria-label="Checkout inspections and incidents"></div>
       <div id="inspStats"></div>
       <div class="toolbar"><input type="hidden" id="inspStatusFilter" value="active"><div class="seg" role="group" aria-label="Filter inspections" id="inspSeg"></div></div>
       <div id="inspectionGrid"></div>
@@ -352,7 +351,7 @@
         <div class="page-head-text"><h1 class="page-title">Incident Reports</h1><p class="page-sub"></p></div>
         <div class="page-head-actions"><button class="btn btn-secondary" id="exportIncidents" type="button"><svg class="icon sm"><use href="#i-download"/></svg>Export CSV</button></div>
       </header>
-      <div class="tabs sibling-tabs" data-siblings="incidents" role="tablist" aria-label="Inspections and incidents"></div>
+      <div class="tabs sibling-tabs" data-siblings="incidents" role="tablist" aria-label="Checkout inspections and incidents"></div>
       <div id="incidentStats"></div>
       <div class="toolbar">
         <input type="hidden" id="incidentStatusFilter" value="all">
@@ -582,7 +581,7 @@
       <input type="hidden" id="maintenanceTicketId">
       <div class="form-grid">
         <label>Status<select id="maintenanceStatus"><option>Accepted</option><option>Diagnosis in progress</option><option>Waiting for parts</option><option>Repair in progress</option><option>Testing</option><option>Resolved</option></select></label>
-        <label>Room availability<select id="maintenanceAvailability"><option>Keep room offline</option><option>Send to housekeeping</option><option>Return to available</option></select></label>
+        <label>Room availability<select id="maintenanceAvailability"><option>No change</option><option>Keep room offline</option><option>Send to housekeeping</option><option>Return to available</option></select></label>
         <label>Estimated completion <span class="sr-only">(required)</span><input type="datetime-local" id="maintenanceEta" required></label>
         <label>Parts / materials used<input id="maintenanceParts" placeholder="Example: Faucet cartridge"></label>
         <label class="full">Diagnosis / work performed <span class="sr-only">(required)</span><textarea id="maintenanceNotes" required placeholder="Cause, action taken, and testing done."></textarea></label>

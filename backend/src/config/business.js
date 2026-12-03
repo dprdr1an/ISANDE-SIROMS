@@ -57,7 +57,8 @@ const TICKET_ACTIVE = ['Accepted', 'Diagnosis in progress', 'Waiting for parts',
 const TICKET_STATUSES = ['Awaiting assessment', ...TICKET_ACTIVE, 'Resolved'];
 const TICKET_PRIORITIES = ['High', 'Medium', 'Low'];
 const TICKET_IMPACTS = ['Room can stay in use', 'Room must be taken offline'];
-const ROOM_AVAILABILITY_ACTIONS = ['Keep room offline', 'Send to housekeeping', 'Return to available'];
+// 'No change' leaves the room's status as it is (the safe default for progress updates).
+const ROOM_AVAILABILITY_ACTIONS = ['No change', 'Keep room offline', 'Send to housekeeping', 'Return to available'];
 
 const REQUEST_CATALOG = [
   { name: 'Extra pillow', price: 0 }, { name: 'Extra blanket', price: 0 }, { name: 'Additional towels', price: 0 },

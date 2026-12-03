@@ -219,9 +219,10 @@ async function update(user, id, b) {
         if (!hasOpen) await tasks.ensureCleaningTask(room, { type: 'Recleaning', priority: 'High', note: 'After maintenance work' }, user, s);
       } else if (b.availability === 'Return to available') {
         await Room.updateOne({ _id: room._id, currentReservation: null }, { $set: { status: 'available' }, $push: { statusHistory: { ...actor(user), what: `Returned to available after ${t.ticketNo}` } } }, opt(s));
-      } else if (!resolved) {
+      } else if (b.availability === 'Keep room offline' && !resolved) {
         await Room.updateOne({ _id: room._id, currentReservation: null }, { $set: { status: 'maintenance' } }, opt(s));
       }
+      // 'No change': the room keeps its current status.
     }
     if (resolved) await notify(['supervisor', 'frontdesk'], 'Repair completed', `Room ${t.roomNumber} · ${t.issue}`, s);
     return updated;
