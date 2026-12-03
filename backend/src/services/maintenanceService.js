@@ -1,10 +1,13 @@
 'use strict';
 /**
- * Work orders: a housekeeper (directly, or while submitting a cleaning task)
- * or the housekeeping supervisor reports an issue → the supervisor assesses
- * priority & room impact and forwards it to a technician → the technician
- * updates it until Resolved. Maintenance staff never see tickets still
- * awaiting assessment.
+ * Work orders. Issues are reported directly (housekeeper or supervisor), while
+ * submitting a cleaning task, during the supervisor's cleaning inspection, or
+ * during a checkout inspection. Every route goes through createTicket(), which
+ * either creates a ticket or adds the report to an open ticket for the same
+ * issue in the same room. The supervisor then assesses priority & room impact
+ * and forwards it to a technician, who updates it until Resolved. Maintenance
+ * staff can see tickets awaiting assessment (read-only) but can only work on
+ * them once the supervisor has assessed them.
  */
 const { MaintenanceTicket, Room, User, HousekeepingTask } = require('../models');
 const { TICKET_ACTIVE } = require('../config/business');
@@ -14,14 +17,13 @@ const { fromLocal } = require('../utils/time');
 const { REFS, actor, notify, transition } = require('./shared');
 const tasks = require('./taskFactory');
 
-const visibleFilter = user => (user.role === 'maintenance' ? { stage: { $ne: 'assessment' } } : {});
-const list = user => MaintenanceTicket.find(visibleFilter(user)).sort({ reportedAt: -1 }).limit(500);
-async function get(user, id) {
-  const t = await MaintenanceTicket.findOne({ _id: id, ...visibleFilter(user) });
+const list = () => MaintenanceTicket.find({}).sort({ reportedAt: -1 }).limit(500);
+async function get(_user, id) {
+  const t = await MaintenanceTicket.findById(id);
   if (!t) throw notFound('Work order');
   return t;
 }
-const entry = (user, what) => ({ at: new Date(), ...actor(user), what });
+const entry = (user, what) => ({ at: new Date(), ...actor(user), what: what.slice(0, 500) });
 
 /** Short title shown in lists: the damaged item if given, else the first sentence. */
 function issueTitle(b) {
@@ -37,30 +39,104 @@ const SOURCE_NOTE = {
   checkout: 'Found during the checkout inspection'
 };
 
+/* ---------- Same issue, same room? ----------
+ * Item names are reduced to their meaningful words: common spellings are
+ * unified (aircon / air-con / AC → aircon), and condition and filler words
+ * (loose, broken, not, the …) are dropped. Two item names describe the same
+ * issue when one's words are all contained in the other's AND they name the
+ * same thing (the last word, e.g. "faucet" in "bathroom faucet"). So "Faucet",
+ * "Bathroom faucet" and "Loose bathroom faucet" match, while "Bathroom faucet"
+ * and "Bathroom drain", "Bedside lamp" and "Reading lamp", "TV" and "TV
+ * remote", or "Door" and "Balcony door lock" stay separate. Location words
+ * alone never match. Older tickets without an item name are compared by their
+ * title (words contained) and must also be in the same category. */
+const SYNONYMS = [
+  [/\bair[\s-]?con(ditioning|ditioner|ditioners)?\b|\ba\/?c\b|\baircon\b/g, ' aircon '],
+  [/\btelevision\b|\bt\.?v\.?\b/g, ' tv '],
+  [/\btaps?\b|\bfaucets?\b/g, ' faucet '],
+  [/\blight ?bulbs?\b|\bbulbs?\b/g, ' bulb '],
+  [/\bshowerheads?\b/g, ' shower head '],
+  [/\bwc\b|\btoilets?\b/g, ' toilet '],
+  [/\bfridges?\b|\brefrigerators?\b/g, ' fridge ']
+];
+const FILLER = new Set(('a an the and or of in on at to for with is are was not no none any my our its it this that ' +
+  'loose broken damaged damage cracked leaking leaky leak faulty dirty stained ' +
+  'working work works dripping drips stuck noisy needs need repair issue problem please very unit').split(' '));
+const LOCATION = new Set('room bathroom bedroom hallway area side corner left right upper lower main'.split(' '));
+function itemWords(text) {
+  let t = ` ${String(text || '').toLowerCase()} `;
+  for (const [rx, to] of SYNONYMS) t = t.replace(rx, to);
+  return new Set(t.split(/[^a-z0-9]+/).map(w => w.replace(/s$/, '')).filter(w => w.length > 1 && !FILLER.has(w)));
+}
+const meaningful = set => [...set].some(w => !LOCATION.has(w));
+const within = (a, b) => [...a].every(w => b.has(w));
+const head = set => [...set].pop();
+/** Does a new report (b) describe the same issue as an open ticket (t)? */
+function sameIssue(b, t) {
+  const mine = itemWords(b.item);
+  const theirs = itemWords(t.item || t.issue);
+  // Older tickets have no item name, only a free-text title, so they must also be in the same category.
+  if (!t.item && b.category !== t.category) return false;
+  if (mine.size && theirs.size && meaningful(mine) && meaningful(theirs)) {
+    if (!(within(mine, theirs) || within(theirs, mine))) return false;
+    return !t.item || head(mine) === head(theirs);
+  }
+  // A report without an item name matches a ticket whose item is named in its description (same category).
+  if (!mine.size && t.item && b.category === t.category) {
+    const named = itemWords(t.item);
+    return meaningful(named) && within(named, itemWords(b.description));
+  }
+  return false;
+}
+async function findSameIssue(room, b, s) {
+  const open = await MaintenanceTicket.find({ room: room._id, stage: { $ne: 'resolved' } }, null, opt(s)).sort({ reportedAt: 1 });
+  return open.find(t => sameIssue(b, t)) || null;
+}
+
 /**
  * The single place that creates work orders. The reporter is always the
  * signed-in user (`user`), never a value from the request body.
- *   source  'report' (housekeeper), 'supervisor', or 'cleaning' (submitted with a cleaning task)
- *   key     idempotency key stored in clientRequestId; a retry with the same key returns the same ticket
- *   task    the cleaning task the issue was found during, if any
- * Returns { ticket, created }.
+ *   source      'report' | 'supervisor' | 'cleaning' | 'inspection' | 'checkout'
+ *   key         idempotency key; a retry with the same key returns the same ticket
+ *   task        the housekeeping task it was found during (cleaning or checkout inspection task)
+ *   inspection  the checkout Inspection it was found in
+ *   incident    the guest charge for the same damage
+ * If the staff member chose an existing ticket (b.existingTicketId), or an open
+ * ticket in the same room describes the same issue, the report is added to that
+ * ticket's history instead (its original reporter is kept).
+ * Returns { ticket, created, reused }.
  */
-async function createTicket(user, b, { source, key, task = null, room = null, incident = null }, s) {
+async function createTicket(user, b, { source, key, task = null, room = null, incident = null, inspection = null }, s) {
   if (key) {
     const dup = await MaintenanceTicket.findOne({ clientRequestId: key }, null, opt(s));
-    if (dup) return { ticket: dup, created: false };
+    if (dup) return { ticket: dup, created: false, reused: false };
+    const merged = await MaintenanceTicket.findOne({ mergedKeys: key }, null, opt(s));
+    if (merged) return { ticket: merged, created: false, reused: true };
   }
   room = room || await Room.findOne({ number: b.roomNumber }, null, opt(s));
   if (!room) throw notFound('Room');
-  // The same item already reported for this cleaning task and still open:
-  // reuse it instead of opening a second ticket (e.g. re-submission after recleaning).
-  if (task && b.item) {
-    const rx = new RegExp(`^${b.item.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i');
-    const open = await MaintenanceTicket.findOne({ task: task._id, item: rx, stage: { $ne: 'resolved' } }, null, opt(s));
-    if (open) return { ticket: open, created: false };
-  }
-  const what = source === 'checkout' ? `${SOURCE_NOTE.checkout} (Room ${room.number}${incident ? `, guest charge ${incident.incidentId}` : ''})`
+  const round = task && source !== 'checkout' ? (task.inspections || []).length : null;
+  const what = source === 'checkout' ? `${SOURCE_NOTE.checkout} (Room ${room.number}${inspection && inspection.bookingRef ? `, booking ${inspection.bookingRef}` : ''}${incident ? `, guest charge ${incident.incidentId}` : ''})`
     : task && ['cleaning', 'inspection'].includes(source) ? `${SOURCE_NOTE[source]} (${task.type}, Room ${room.number})` : SOURCE_NOTE[source];
+
+  let existing = null;
+  if (b.existingTicketId) existing = await MaintenanceTicket.findOne({ _id: b.existingTicketId, room: room._id, stage: { $ne: 'resolved' } }, null, opt(s));
+  if (!existing) existing = await findSameIssue(room, b, s);
+  if (existing) {
+    const said = [b.item, b.description].filter(Boolean).join(' — ');
+    // Keep the original reporter, history and links; only fill a missing link to the
+    // guest charge or checkout inspection from this report.
+    const fill = {};
+    if (incident && !existing.incident) fill.incident = incident._id;
+    if (inspection && !existing.inspection) fill.inspection = inspection._id;
+    const updated = await MaintenanceTicket.findOneAndUpdate({ _id: existing._id, stage: { $ne: 'resolved' } }, {
+      ...(Object.keys(fill).length ? { $set: fill } : {}),
+      $push: { history: entry(user, `Also reported by ${user.name}: ${what[0].toLowerCase()}${what.slice(1)}${said ? ` — “${said.slice(0, 200)}”` : ''}`), ...(key ? { mergedKeys: key } : {}) }
+    }, opt(s, { new: true }));
+    // Resolved in the meantime: the problem is back, so it gets a new work order below.
+    if (updated) return { ticket: updated, created: false, reused: true };
+  }
+
   const notes = b.notes ? b.notes.trim() : '';
   try {
     const [t] = await MaintenanceTicket.create([{
@@ -68,36 +144,36 @@ async function createTicket(user, b, { source, key, task = null, room = null, in
       room: room._id, roomNumber: room.number, category: b.category,
       issue: issueTitle(b), description: b.description, item: b.item || '', notes,
       suggestedPriority: b.priority || null, source, task: task ? task._id : null, incident: incident ? incident._id : null,
+      inspection: inspection ? inspection._id : null, inspectionRound: round,
       reportedBy: user._id, reportedByName: user.name, reportedAt: new Date(),
       history: [entry(user, what)]
     }], opt(s));
     if (user.role !== 'supervisor')
       await notify(['supervisor'], 'Room issue awaiting assessment', `Room ${room.number} · ${t.issue} — reported by ${user.name}`, s);
-    return { ticket: t, created: true };
+    return { ticket: t, created: true, reused: false };
   } catch (e) {
     // Two identical requests raced past the lookup above: return the one that won.
     if (e && e.code === 11000 && key) {
       const again = await MaintenanceTicket.findOne({ clientRequestId: key }, null, opt(s));
-      if (again) return { ticket: again, created: false };
+      if (again) return { ticket: again, created: false, reused: false };
     }
     throw e;
   }
 }
 
 /**
- * Idempotency key for damage reported against a cleaning task: the task, the
+ * Idempotency key for damage reported against a housekeeping task: the task, the
  * inspection round and the item name. A retry of the same report returns the
  * same ticket; a different item in the same round gets its own ticket.
  */
 const damageKey = (prefix, task, item) => `${prefix}:${task._id}:${(task.inspections || []).length}:${item.trim().toLowerCase()}`;
 
-/** Housekeeper or supervisor reports an issue directly (not tied to a cleaning task). */
+/** Housekeeper or supervisor reports an issue directly (not tied to a task). Returns { ticket, created, reused }. */
 async function report(user, b) {
   const source = user.role === 'supervisor' ? 'supervisor' : 'report';
   const room = await Room.findOne({ number: b.roomNumber });
   if (!room) throw notFound('Room');
-  const out = await runWorkflow(s => createTicket(user, b, { source, key: b.clientRequestId, room }, s));
-  return out.ticket;
+  return runWorkflow(s => createTicket(user, b, { source, key: b.clientRequestId, room }, s));
 }
 
 async function assess(user, id, b) {
@@ -152,4 +228,4 @@ async function update(user, id, b) {
   });
 }
 
-module.exports = { list, get, report, createTicket, damageKey, assess, update, TICKET_ACTIVE };
+module.exports = { list, get, report, createTicket, damageKey, sameIssue, itemWords, assess, update, TICKET_ACTIVE };

@@ -100,17 +100,29 @@ r.patch('/housekeeping/tasks/:id/assign', allow('supervisor'), validate(idParam,
 })), wrap(async (req, res) => send(res, vmTask(await housekeeping.reassign(req.user, req.params.id, req.body)))));
 r.post('/housekeeping/tasks/:id/start', allow('housekeeper'), validate(idParam, 'params'), wrap(async (req, res) => send(res, vmTask(await housekeeping.start(req.user, req.params.id)))));
 // Optional damage report: each item becomes a work order reported by the signed-in housekeeper.
+// existingTicketId: the staff member chose "same issue as an open work order" — the
+// report is added to that work order (same room, not resolved) instead of a new one.
+// check: the checklist item this damage was reported for (checkout inspection).
 const damageItem = z.object({
   item: text(80, 2), category: z.enum(B.TICKET_CATEGORIES), description: text(1000, 5),
-  priority: z.enum(B.TICKET_PRIORITIES).optional(), notes: text(500).optional()
+  priority: z.enum(B.TICKET_PRIORITIES).optional(), notes: text(500).optional(),
+  existingTicketId: objectId.optional(), check: text(120).optional()
 });
+// Unticked equipment checks the staff member confirmed need no repair.
+const noRepairNeeded = z.array(text(120)).max(20).default([]);
+// Work orders created or reused by a report; a work order reached by two rows is listed once.
+const vmTicketResults = list => {
+  const seen = new Set();
+  return list.filter(o => { const k = String(o.ticket._id); return seen.has(k) ? false : seen.add(k); })
+    .map(o => ({ ...vmTicket(o.ticket), reused: !!o.reused }));
+};
 r.post('/housekeeping/tasks/:id/submit', allow('housekeeper'), validate(idParam, 'params'), validate(z.object({ damages: z.array(damageItem).max(5).default([]) })),
-  wrap(async (req, res) => { const out = await housekeeping.submit(req.user, req.params.id, req.body); send(res, { ...vmTask(out.task), tickets: out.tickets.map(vmTicket) }); }));
+  wrap(async (req, res) => { const out = await housekeeping.submit(req.user, req.params.id, req.body); send(res, { ...vmTask(out.task), tickets: vmTicketResults(out.tickets) }); }));
 // Supervisor: damage found during the cleaning inspection (same fields as the housekeeper's report).
 r.post('/housekeeping/tasks/:id/damage', allow('supervisor'), validate(idParam, 'params'), validate(z.object({ damages: z.array(damageItem).min(1).max(5) })),
-  wrap(async (req, res) => { const out = await housekeeping.reportDamage(req.user, req.params.id, req.body); send(res, { ...vmTask(out.task), tickets: out.tickets.map(vmTicket) }, 201); }));
+  wrap(async (req, res) => { const out = await housekeeping.reportDamage(req.user, req.params.id, req.body); send(res, { ...vmTask(out.task), tickets: vmTicketResults(out.tickets) }, 201); }));
 r.post('/housekeeping/tasks/:id/review', allow('supervisor'), validate(idParam, 'params'), validate(z.object({
-  decision: z.enum(['approve', 'reclean']), checklist: z.array(z.boolean()).max(20).default([]), note: text(500).optional()
+  decision: z.enum(['approve', 'reclean']), checklist: z.array(z.boolean()).max(20).default([]), note: text(500).optional(), noRepairNeeded
 })), wrap(async (req, res) => { const out = await housekeeping.review(req.user, req.params.id, req.body); send(res, { task: vmTask(out.task), roomStatus: out.roomStatus }); }));
 
 /* ---------------- Checkout inspections ---------------- */
@@ -122,14 +134,17 @@ r.post('/inspections/:id/submit', allow('housekeeper', 'supervisor'), validate(i
   checklist: z.array(z.boolean()).max(20).default([]),
   findings: z.array(z.object({
     category: z.enum(B.INCIDENT_CATEGORIES), item: text(120), description: text(1000).optional(),
-    qty: z.number().int().min(1).max(999), cost: pesos.max(1000000), photos: z.number().int().min(0).max(20).optional(), remarks: text(1000).optional()
+    qty: z.number().int().min(1).max(999), cost: pesos.max(1000000), photos: z.number().int().min(0).max(20).optional(), remarks: text(1000).optional(),
+    // "Other Incident" that needs repair: also becomes a work order (Damaged Item findings always do).
+    repair: z.object({ category: z.enum(B.TICKET_CATEGORIES), priority: z.enum(B.TICKET_PRIORITIES).optional(), existingTicketId: objectId.optional() }).optional()
   })).max(30).default([]),
   // Damaged or not working: each becomes a work order; `charge` > 0 also charges the guest.
   damages: z.array(damageItem.extend({ charge: pesos.max(1000000).optional() })).max(5).default([]),
+  noRepairNeeded,
   remarks: text(1000).optional()
 })), wrap(async (req, res) => {
   const out = await inspections.submit(req.user, req.params.id, req.body);
-  send(res, { inspection: json(out.inspection), settlement: out.settlement, incidents: out.incidents.map(vmIncident), tickets: out.tickets.map(vmTicket) });
+  send(res, { inspection: json(out.inspection), settlement: out.settlement, incidents: out.incidents.map(vmIncident), tickets: vmTicketResults(out.tickets) });
 }));
 
 /* ---------------- Incidents ---------------- */
@@ -147,11 +162,14 @@ r.get('/maintenance', MT, wrap(async (req, res) => send(res, (await maintenance.
 r.get('/maintenance/:id', MT, validate(idParam, 'params'), wrap(async (req, res) => send(res, vmTicket(await maintenance.get(req.user, req.params.id)))));
 // Housekeepers and the housekeeping supervisor can report issues. The reporter is
 // always the signed-in user; any reporter fields in the body are dropped by zod.
+// A report of an issue that already has an open work order in the room is added to
+// that work order (reused: true, 200) instead of creating a duplicate.
 r.post('/maintenance', allow('housekeeper', 'supervisor'), validate(z.object({
   roomNumber, category: z.enum(B.TICKET_CATEGORIES), description: text(1000, 5),
-  item: text(80).optional(), notes: text(500).optional(), priority: z.enum(B.TICKET_PRIORITIES).optional(), clientRequestId
+  item: text(80).optional(), notes: text(500).optional(), priority: z.enum(B.TICKET_PRIORITIES).optional(), clientRequestId,
+  existingTicketId: objectId.optional()
 })),
-  wrap(async (req, res) => send(res, vmTicket(await maintenance.report(req.user, req.body)), 201)));
+  wrap(async (req, res) => { const out = await maintenance.report(req.user, req.body); send(res, { ...vmTicket(out.ticket), reused: out.reused }, out.reused ? 200 : 201); }));
 r.post('/maintenance/:id/assess', allow('supervisor'), validate(idParam, 'params'), validate(z.object({
   priority: z.enum(B.TICKET_PRIORITIES), impact: z.enum(B.TICKET_IMPACTS), technicianId: objectId, note: text(500).optional()
 })), wrap(async (req, res) => send(res, vmTicket(await maintenance.assess(req.user, req.params.id, req.body)))));

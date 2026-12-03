@@ -6,9 +6,9 @@
  * only on approval (and only if no guest or maintenance hold is on it).
  */
 const { HousekeepingTask, Room, User, MaintenanceTicket } = require('../models');
-const { INSPECT_CHECKS, TASK_TYPES } = require('../config/business');
+const { INSPECT_CHECKS, REPAIR_CHECKS, TASK_TYPES } = require('../config/business');
 const { runWorkflow, opt } = require('../utils/workflow');
-const { notFound, conflict, forbidden, unprocessable, badRequest } = require('../utils/errors');
+const { notFound, conflict, forbidden, unprocessable, badRequest, repairUnconfirmed } = require('../utils/errors');
 const { actor, notify, transition } = require('./shared');
 const maintenance = require('./maintenanceService');
 
@@ -106,12 +106,12 @@ async function submit(user, id, b = {}) {
   return runWorkflow(async s => {
     const tickets = [];
     for (const d of damages) {
-      const out = await maintenance.createTicket(user, { ...d, roomNumber: t.roomNumber },
-        { source: 'cleaning', key: maintenance.damageKey('hk-submit', t, d.item), task: t, room }, s);
-      tickets.push(out.ticket);
+      tickets.push(await maintenance.createTicket(user, { ...d, roomNumber: t.roomNumber },
+        { source: 'cleaning', key: maintenance.damageKey('hk-submit', t, d.item), task: t, room }, s));
     }
     const updated = await transition(HousekeepingTask, { _id: t._id, status: 'In Progress' }, { $set: { status: 'Ready for Inspection', submittedAt: new Date() } }, s);
-    const extra = tickets.length ? ` ${tickets.length} maintenance issue${tickets.length > 1 ? 's were' : ' was'} reported (${tickets.map(x => x.ticketNo).join(', ')}).` : '';
+    const nos = [...new Set(tickets.map(x => x.ticket.ticketNo))];
+    const extra = nos.length ? ` ${nos.length} maintenance issue${nos.length > 1 ? 's were' : ' was'} reported (${nos.join(', ')}).` : '';
     await notify(['supervisor'], 'Room ready for inspection', `Room ${t.roomNumber} was submitted by ${user.name}.${extra}`, s);
     return { task: updated, tickets };
   });
@@ -132,20 +132,48 @@ async function reportDamage(user, id, b) {
   return runWorkflow(async s => {
     const tickets = [];
     for (const d of b.damages) {
-      const out = await maintenance.createTicket(user, { ...d, roomNumber: t.roomNumber },
-        { source: 'inspection', key: maintenance.damageKey('insp', t, d.item), task: t, room }, s);
-      tickets.push(out.ticket);
+      tickets.push(await maintenance.createTicket(user, { ...d, roomNumber: t.roomNumber },
+        { source: 'inspection', key: maintenance.damageKey('insp', t, d.item), task: t, room }, s));
     }
     return { task: t, tickets };
   });
 }
 
 /** Supervisor: approve (room → Available) or return for recleaning. */
-async function review(user, id, { decision, checklist = [], note = '' }) {
+/**
+ * Open work orders reported for this task: during cleaning, during this
+ * inspection, or for the same room since the task was assigned (including
+ * reports added to an existing work order).
+ */
+async function reportedForTask(t) {
+  const since = t.assignedAt || t.createdAt || new Date(0);
+  const prefixes = [`hk-submit:${t._id}:`, `insp:${t._id}:`];
+  const open = await MaintenanceTicket.find({ room: t.room, stage: { $ne: 'resolved' } });
+  return open.filter(k => String(k.task) === String(t._id) || k.reportedAt >= since
+    || (k.mergedKeys || []).some(key => prefixes.some(p => key.startsWith(p)))
+    || (k.history || []).some(h => h.at >= since && /^Also reported/.test(h.what)));
+}
+
+async function review(user, id, { decision, checklist = [], note = '', noRepairNeeded = [] }) {
   const t = await getTask(id);
   if (t.kind !== 'cleaning') throw badRequest('Checkout inspections are reviewed by the front desk at checkout.');
   if (t.status !== 'Ready for Inspection') throw conflict(`Room ${t.roomNumber} is not waiting for inspection (status: ${t.status}).`, 'ALREADY_DONE');
   const results = INSPECT_CHECKS.map((item, i) => ({ item, passed: checklist[i] === true }));
+  // A damage check left unticked must be either reported to maintenance or
+  // confirmed as needing no repair; an incomplete check never creates a ticket
+  // on its own. Only checked when the checklist is sent.
+  const repairChecks = Object.keys(REPAIR_CHECKS.cleaning);
+  const failedRepair = results.filter((r, i) => checklist.length > i && !r.passed && repairChecks.includes(r.item));
+  if (decision === 'reclean' && failedRepair.length) {
+    const reported = (await reportedForTask(t)).length > 0;
+    const unconfirmed = [];
+    for (const r of failedRepair) {
+      if (noRepairNeeded.includes(r.item)) r.repair = 'not needed';
+      else if (reported) r.repair = 'reported';
+      else unconfirmed.push(r.item);
+    }
+    if (unconfirmed.length) throw repairUnconfirmed(unconfirmed);
+  }
   // A reported issue that the supervisor has not assessed yet may need the room
   // taken offline. Approving first would make the room available before that
   // is decided, so approval waits for the assessment (recleaning does not).

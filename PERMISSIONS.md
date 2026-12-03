@@ -43,7 +43,7 @@ without the page. This is covered by test N.
 | **Report a maintenance issue / create a ticket** | **Housekeeper, Supervisor** | The reporter is always the signed-in user |
 | Assess a work order (priority, room impact, technician) | Supervisor | |
 | Update repair progress / resolve | Maintenance Staff | Only work orders already assessed |
-| View work orders awaiting assessment | Supervisor, Manager | Maintenance Staff see a work order only after it is assessed |
+| View work orders awaiting assessment | Supervisor, Manager, Maintenance Staff | Maintenance Staff see them read-only until the supervisor assesses them |
 | Log a guest request | Front Desk, Housekeeper, Supervisor, Manager | |
 | Advance a guest request | Front Desk, Housekeeper, Supervisor | |
 | Log a found item | Any signed-in role | |
@@ -62,16 +62,19 @@ without the page. This is covered by test N.
 | Report damage while submitting a cleaning task | ✓ | | | |
 | Report damage during the cleaning inspection | | ✓ | | |
 | Report damage during the checkout inspection (optionally charging the guest) | ✓ | ✓ | | |
+| Send an "Other incident" found at checkout to maintenance ("Needs repair") | ✓ | ✓ | | |
+| Answer "Does this need repair?" for an unticked equipment/damage check | ✓ (checkout) | ✓ (cleaning and checkout) | | |
 | See the Maintenance page | | ✓ | ✓ | ✓ (view only) |
-| See tickets awaiting assessment | own reports, on their dashboard | ✓ | | ✓ |
+| See tickets awaiting assessment | own reports, on their dashboard | ✓ | ✓ (read-only) | ✓ |
 | Assess and forward to a technician | | ✓ | | |
 | Update repair progress / resolve | | | ✓ | |
 
 ## Intentional exceptions
 
 * **`/api/state` returns all rooms, housekeeping tasks and work orders to every
-  role** (except that Maintenance Staff do not get work orders awaiting
-  assessment). Room tiles, the room drawer and the housekeeper's "My reported
+  role.** Maintenance Staff see work orders awaiting assessment read-only so they
+  know what is coming; they can only update them after the supervisor's
+  assessment. Room tiles, the room drawer and the housekeeper's "My reported
   issues" card use them. These records contain no guest payment data. Guest
   reservations and payments are limited to Front Desk and Manager.
 * **Lost & Found logging is open to every signed-in role**, because anyone can

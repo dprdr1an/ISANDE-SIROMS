@@ -17,7 +17,8 @@ const InspectionSchema = new Schema({
   inspectedAt: Date,
   inspectedBy: actorFields.by,
   inspectedByName: { type: String, default: '' },
-  checklist: { type: [{ item: String, passed: Boolean, _id: false }], default: [] },
+  // repair: for an unticked equipment/damage check, whether it was reported to maintenance or confirmed as needing no repair.
+  checklist: { type: [{ item: String, passed: Boolean, repair: { type: String, enum: ['reported', 'not needed'] }, _id: false }], default: [] },
   incidents: [{ type: Schema.Types.ObjectId, ref: 'Incident' }],
   remarks: { type: String, trim: true, maxlength: 1000, default: '' },
   // Snapshot at submission time; checkout re-computes from live incidents

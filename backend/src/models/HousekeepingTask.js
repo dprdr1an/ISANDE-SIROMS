@@ -9,7 +9,8 @@ const CleaningInspection = new Schema({
   at: { type: Date, default: Date.now },
   ...actorFields,
   note: { type: String, trim: true, maxlength: 500, default: '' },
-  checklist: { type: [{ item: String, passed: Boolean, _id: false }], default: [] },
+  // repair: for an unticked equipment/damage check, whether it was reported to maintenance or confirmed as needing no repair.
+  checklist: { type: [{ item: String, passed: Boolean, repair: { type: String, enum: ['reported', 'not needed'] }, _id: false }], default: [] },
   reworked: { type: Boolean, default: false }
 }, { _id: false });
 

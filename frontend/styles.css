@@ -1055,3 +1055,15 @@ body.booting .auth,body.booting .app-shell{visibility:hidden}
 .damage-item{border:1px solid var(--border);border-radius:var(--r);padding:14px;background:var(--surface-soft)}
 .damage-item-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:10px;font-size:var(--fs-sm);font-weight:var(--fw-semibold)}
 @media (max-width:640px){.damage-choice{grid-template-columns:1fr}}
+
+/* Unticked equipment / damage check: "Does this need repair?" */
+.repair-ask{grid-column:1/-1;display:flex;align-items:center;flex-wrap:wrap;gap:8px 12px;margin:-2px 0 4px;padding:10px 12px;border:1px dashed #e2c38a;border-radius:var(--r);background:#fff8ea;font-size:var(--fs-sm);color:var(--text)}
+.repair-ask.is-set{border-style:solid;border-color:var(--border);background:var(--surface-soft)}
+.repair-ask .grow{flex:1 1 220px;min-width:0}
+.repair-ask-actions{display:inline-flex;flex-wrap:wrap;gap:6px}
+.dmg-for{font-weight:var(--fw-medium);color:var(--text-3)}
+.finding-repair{display:grid;gap:10px}
+.finding-grid .finding-repair label.check-row{flex-direction:row;align-items:center;gap:12px;min-height:40px;font-size:var(--fs-sm);color:var(--text)}
+.finding-repair-fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.finding-repair-fields label{display:flex;flex-direction:column;gap:6px;font-size:var(--fs-xs);font-weight:var(--fw-medium);color:var(--text-2)}
+@media (max-width:640px){.finding-repair-fields{grid-template-columns:1fr}}

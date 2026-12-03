@@ -25,6 +25,11 @@ const MaintenanceTicketSchema = new Schema({
   source: { type: String, enum: ['report', 'cleaning', 'supervisor', 'inspection', 'checkout'], default: 'report' },
   task: { type: Schema.Types.ObjectId, ref: 'HousekeepingTask', default: null }, // cleaning task it was reported from
   incident: { type: Schema.Types.ObjectId, ref: 'Incident', default: null },   // guest charge for the same damage (checkout inspection)
+  inspection: { type: Schema.Types.ObjectId, ref: 'Inspection', default: null }, // checkout inspection it was found in
+  inspectionRound: { type: Number, default: null },                            // cleaning: which inspection round of the task (0 = first)
+  // Idempotency keys of later reports that were merged into this ticket instead of
+  // creating a duplicate, so a retried request is not merged (and logged) twice.
+  mergedKeys: { type: [String], default: [] },
   priority: { type: String, enum: [...TICKET_PRIORITIES, null], default: null },
   impact: { type: String, enum: [...TICKET_IMPACTS, null], default: null },
   status: { type: String, enum: TICKET_STATUSES, default: 'Awaiting assessment' },
@@ -45,6 +50,7 @@ const MaintenanceTicketSchema = new Schema({
 MaintenanceTicketSchema.index({ stage: 1, priority: 1 });
 MaintenanceTicketSchema.index({ room: 1, stage: 1 });
 MaintenanceTicketSchema.index({ task: 1 });
-cleanJSON(MaintenanceTicketSchema, ['clientRequestId']);
+MaintenanceTicketSchema.index({ mergedKeys: 1 });
+cleanJSON(MaintenanceTicketSchema, ['clientRequestId', 'mergedKeys']);
 
 module.exports = model('MaintenanceTicket', MaintenanceTicketSchema);

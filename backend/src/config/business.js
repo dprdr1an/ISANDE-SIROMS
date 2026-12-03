@@ -41,6 +41,13 @@ const TASK_TYPES = ['Checkout cleaning', 'Stay-over cleaning', 'Recleaning', 'De
 const TASK_PRIORITIES = ['Normal', 'High', 'Urgent'];
 const INSPECT_CHECKS = ['Beds made and linen changed', 'Bathroom cleaned and restocked', 'Floors and surfaces cleaned', 'Amenities complete', 'No damage or maintenance issues'];
 const CHECKOUT_INSPECT_CHECKS = ['Walls, furniture and fixtures undamaged', 'Bathroom fittings intact', 'TV, aircon and appliances working', 'Towels, linen and amenities complete', 'No missing room items', 'Room keys / access cards returned'];
+// Checklist items that are about something broken. Failing one means staff must
+// either report the damage to maintenance or confirm that no repair is needed.
+// The value is the maintenance category suggested when they report it.
+const REPAIR_CHECKS = {
+  cleaning: { 'No damage or maintenance issues': 'Other' },
+  checkout: { 'Walls, furniture and fixtures undamaged': 'Furniture / Fixture', 'Bathroom fittings intact': 'Plumbing', 'TV, aircon and appliances working': 'Appliance' }
+};
 
 const INCIDENT_CATEGORIES = ['Damaged Item', 'Missing Item', 'Other Incident'];
 const INCIDENT_STATUSES = ['Pending', 'Paid', 'Waived'];
@@ -71,7 +78,7 @@ const INVENTORY_MOVEMENTS = ['Stock received', 'Stock used', 'Physical count', '
 module.exports = {
   ROLES, ROLE_LABELS, PAGE_PERMISSIONS, ROOM_TYPES, ROOM_STATUSES, DEPOSIT, CURRENCY,
   BOOKING_STATUSES, PRE_ARRIVAL, BOOKING_SOURCES, PAYMENT_METHODS, LEDGER_METHODS, TRANSACTION_TYPES,
-  TASK_FLOW, TASK_TYPES, TASK_PRIORITIES, INSPECT_CHECKS, CHECKOUT_INSPECT_CHECKS,
+  TASK_FLOW, TASK_TYPES, TASK_PRIORITIES, INSPECT_CHECKS, CHECKOUT_INSPECT_CHECKS, REPAIR_CHECKS,
   INCIDENT_CATEGORIES, INCIDENT_STATUSES,
   TICKET_CATEGORIES, TICKET_ACTIVE, TICKET_STATUSES, TICKET_PRIORITIES, TICKET_IMPACTS, ROOM_AVAILABILITY_ACTIONS,
   REQUEST_CATALOG, REQUEST_STATUSES,

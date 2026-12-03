@@ -72,6 +72,9 @@ const BOOKING_STATUSES=['Confirmed','Pending payment','Needs review','Checked in
 const INCIDENT_CATEGORIES=['Damaged Item','Missing Item','Other Incident'];
 const TASK_FLOW=['Assigned','In Progress','Ready for Inspection','Completed'];
 const INSPECT_CHECKS=['Beds made and linen changed','Bathroom cleaned and restocked','Floors and surfaces cleaned','Amenities complete','No damage or maintenance issues'];
+// Checklist items about something broken (cleaning and checkout inspections), with the
+// maintenance category suggested when staff report one. Kept in step with the server.
+const REPAIR_CHECKS={cleaning:{'No damage or maintenance issues':'Other'},checkout:{'Walls, furniture and fixtures undamaged':'Furniture / Fixture','Bathroom fittings intact':'Plumbing','TV, aircon and appliances working':'Appliance'}};
 const TICKET_ACTIVE=['Accepted','Diagnosis in progress','Waiting for parts','Repair in progress','Testing'];
 const REQUEST_CATALOG=[
  {name:'Extra pillow',price:0},{name:'Extra blanket',price:0},{name:'Additional towels',price:0},
@@ -101,6 +104,7 @@ function applyState(s){
  if(m.permissions)replaceObj(permissions,m.permissions);
  if(m.inspectChecks)replaceAll(INSPECT_CHECKS,m.inspectChecks);
  if(m.checkoutChecks)replaceAll(CHECKOUT_INSPECT_CHECKS,m.checkoutChecks);
+ if(m.repairChecks)replaceObj(REPAIR_CHECKS,m.repairChecks);
  if(m.requestCatalog)replaceAll(REQUEST_CATALOG,m.requestCatalog);
  replaceAll(housekeepers,(m.housekeepers||[]).map(u=>u.name));
  replaceAll(technicians,(m.technicians||[]).map(u=>u.name));
@@ -184,6 +188,15 @@ function ticketSource(t){
  if(t.source==='inspection'){const k=tasks.find(x=>x.id===t.taskId);return `Found during the cleaning inspection${k?` (${esc(k.type)})`:''}`;}
  if(t.source==='supervisor')return 'Created by the housekeeping supervisor';
  return 'Reported directly';
+}
+// Toast text for the work orders a damage report created or added to. A report of an
+// issue that already has an open work order is added to it instead of duplicating it.
+function ticketSummary(list){
+ const fresh=list.filter(x=>!x.reused).map(x=>x.ticketNo),old=list.filter(x=>x.reused).map(x=>x.ticketNo);
+ const parts=[];
+ if(fresh.length)parts.push(`sent to maintenance: ${fresh.join(', ')}`);
+ if(old.length)parts.push(`added to the open work order${old.length>1?'s':''} ${old.join(', ')} (same issue, no duplicate)`);
+ return parts.join('; ');
 }
 // The signed-in user is always the reporter; the form only shows who that is.
 const reporterLine=()=>`${icon('user','xs')} Reported by <strong>${esc(currentUser.name)}</strong>${currentUser.label?` (${esc(currentUser.label)})`:''}. This is taken from your sign-in and can't be changed.`;
@@ -672,9 +685,11 @@ function hkDash(){
    +`<div class="callout info mt-4">${icon('info','sm')}<span>Rooms only become available once your supervisor approves the inspection.</span></div>`,'',{icon:'trend'});
  const checks=card('What the supervisor checks','Use this as your cleaning checklist',
    `<ul class="checks-ref" style="list-style:none;margin:0;padding:0;display:grid;gap:8px">${INSPECT_CHECKS.map(c=>`<li style="display:flex;gap:8px;align-items:center;font-size:var(--fs-sm);color:var(--text-2)">${icon('check-circle','sm')}${c}</li>`).join('')}</ul>`,'',{icon:'clipboard'});
- const myReports=tickets.filter(t=>t.reportedById===currentUser.id).sort((a,b)=>(b.reportedAt||'').localeCompare(a.reportedAt||'')).slice(0,6);
+ // Includes open work orders the housekeeper's report was added to (same issue reported earlier by someone else).
+ const addedTo=t=>t.reportedById!==currentUser.id&&(t.history||[]).some(h=>h.who===currentUser.name&&/^Also reported/.test(h.what));
+ const myReports=tickets.filter(t=>t.reportedById===currentUser.id||addedTo(t)).sort((a,b)=>(b.reportedAt||'').localeCompare(a.reportedAt||'')).slice(0,6);
  const reportsCard=card('My reported issues','Maintenance issues you reported and where they are now',
-   myReports.length?listOf(myReports.map(t=>listItem({lead:t.room,leadTone:t.stage==='resolved'?'':'warning',title:esc(t.issue),sub:`${esc(t.ticketNo||'')} · ${fmtDT(t.reportedAt)}`,meta:chip(t.stage==='assessment'?'With supervisor':t.status,ticketTone(t),{dot:true})}))):empty('You have not reported any issues.','Use “Report maintenance issue”, or report damage when you submit a room.',{compact:true}),
+   myReports.length?listOf(myReports.map(t=>listItem({lead:t.room,leadTone:t.stage==='resolved'?'':'warning',title:esc(t.issue),sub:`${esc(t.ticketNo||'')} · ${fmtDT(t.reportedAt)}${addedTo(t)?` · first reported by ${esc(t.reportedBy)}`:''}`,meta:chip(t.stage==='assessment'?'With supervisor':t.status,ticketTone(t),{dot:true})}))):empty('You have not reported any issues.','Use “Report maintenance issue”, or report damage when you submit a room.',{compact:true}),
    '',{flush:myReports.length>0,icon:'tool',count:myReports.filter(t=>t.stage!=='resolved').length});
  const activity=card('Recent activity','Your latest task updates',feed(mine.filter(t=>t.startedAt).slice(-5).reverse().map(t=>({title:`Room ${t.room} · ${t.status}`,text:t.type,time:fmtTime(t.submittedAt||t.startedAt),tone:t.status==='Completed'?'ok':''}))),'',{icon:'history'});
  return head+hero+ret+pipe+`<div class="grid-main"><div class="stack">${inspCard}${myRooms}</div><div class="stack">${progress}${reportsCard}${checks}${activity}</div></div>`;
@@ -749,10 +764,16 @@ function mtDash(){
    etas.length?`<div class="timeline">${etas.map(t=>{const late=new Date(t.eta)<new Date();return `<div class="tl-item ${late?'warn':''}"><span class="tl-dot"></span><div class="tl-body"><strong>${fmtDT(t.eta)} · Room ${t.room}</strong><small>${esc(t.issue)}${late?' · <span class="warn-text">past ETA</span>':''}</small></div></div>`;}).join('')}</div>`:empty('No ETAs recorded.','',{compact:true}),'',{icon:'clock'});
  const affected=card('Rooms offline','Rooms currently held by maintenance',
    offline.length?listOf(offline.map(r=>{const t=openTicketFor(r.n);return listItem({lead:r.n,leadTone:'danger',title:t?esc(t.issue):'Held for maintenance',sub:t?`${t.status}${t.eta?` · ETA ${fmtDT(t.eta)}`:''}`:'',meta:roomChip('maintenance')});})):empty('No rooms are offline.','',{compact:true,ok:true}),'',{flush:offline.length>0,icon:'grid',count:offline.length});
+ // Newly reported issues (from cleaning, inspections or direct reports): visible here
+ // so maintenance knows what is coming; they become workable once assessed.
+ const waiting=tickets.filter(t=>t.stage==='assessment');
+ const coming=card('Reported, awaiting assessment','The supervisor sets priority and room impact first',
+   waiting.length?listOf(waiting.map(t=>listItem({lead:t.room,leadTone:'warning',title:esc(t.issue),sub:`${t.category} · reported by ${esc(t.reportedBy)}${SOURCE_SHORT[t.source]||''} · ${fmtDT(t.reportedAt)}`,actions:`<button class="btn btn-ghost btn-sm" data-ticket-log="${t.id}" type="button">View</button>`}))):empty('Nothing waiting for assessment.','',{compact:true,ok:true}),
+   '',{flush:waiting.length>0,icon:'clock',count:waiting.length});
  const resolved=tickets.filter(t=>t.stage==='resolved');
  const recent=card('Recently resolved','Completed repairs',
    resolved.length?feed(resolved.slice(0,5).map(t=>({title:`Room ${t.room} · ${esc(t.issue)}`,text:`${t.category}${t.parts?` · parts: ${esc(t.parts)}`:''}`,time:fmtDT(t.resolvedAt),tone:'ok'}))):empty('No repairs resolved yet.','',{compact:true}),'',{icon:'check-circle'});
- return head+k+`<div class="grid-main"><div class="stack">${queue}${recent}</div><div class="stack">${upcoming}${affected}</div></div>`;
+ return head+k+`<div class="grid-main"><div class="stack">${queue}${coming}${recent}</div><div class="stack">${upcoming}${affected}</div></div>`;
 }
 const pri=(a,b)=>({High:0,Medium:1,Low:2}[a.priority]??3)-({High:0,Medium:1,Low:2}[b.priority]??3);
 const priClass=p=>p==='High'?'high':p==='Medium'?'medium':'low';
@@ -1589,11 +1610,20 @@ const DAMAGE_CATS=['Plumbing','Air-conditioning','Electrical','Furniture / Fixtu
 // supervisor's inspection (inspectDamageItems). Same fields, same validation.
 const DAMAGE_UI={submit:{box:'damageItems',add:'damageAddBtn',radio:'submitDamage'},inspect:{box:'inspectDamageItems',add:'inspectDamageAddBtn',radio:'inspectDamage'},
  checkout:{box:'roomInspectDamageItems',add:'roomInspectDamageAddBtn',radio:'roomInspectDamage',charge:true}};
+// The room a damage form is about: the task's room, or the room being checked out.
+function damageRoom(kind){
+ if(kind==='checkout')return $('roomInspectForm').dataset.room;
+ const t=tasks.find(x=>x.id===$(kind==='submit'?'submitTaskId':'inspectTaskId').value);return t?t.room:'';
+}
 function addDamageRow(kind='submit'){
- const ui=DAMAGE_UI[kind],box=$(ui.box);if(box.children.length>=5)return;
+ const ui=DAMAGE_UI[kind],box=$(ui.box);if(box.children.length>=5)return null;
+ // If the room already has open work orders, staff can say this is the same problem;
+ // the report is then added to that work order instead of opening a new one.
+ const open=openTicketsForRoom(damageRoom(kind));
  const el=document.createElement('div');el.className='damage-item';
- el.innerHTML=`<div class="damage-item-head"><span class="dmg-n"></span><button type="button" class="btn btn-ghost btn-sm dmg-remove">${icon('x','sm')}Remove</button></div>
+ el.innerHTML=`<div class="damage-item-head"><span><span class="dmg-n"></span><span class="dmg-for"></span></span><button type="button" class="btn btn-ghost btn-sm dmg-remove">${icon('x','sm')}Remove</button></div>
    <div class="form-grid">
+     ${open.length?`<label class="full">Already reported? <span class="field-hint">Choose the open work order if it's the same problem</span><select class="dmg-existing"><option value="">No — this is a new problem</option>${open.map(t=>`<option value="${t.id}">Same problem as ${esc(t.ticketNo||'work order')} · ${esc(t.issue)}</option>`).join('')}</select></label>`:''}
      <label>Damaged item or equipment<input class="dmg-item" maxlength="80" placeholder="e.g. Bathroom faucet" autocomplete="off"></label>
      <label>Issue category<select class="dmg-cat">${DAMAGE_CATS.map(c=>`<option>${c}</option>`).join('')}</select></label>
      <label class="full">What is wrong?<textarea class="dmg-desc" maxlength="1000" placeholder="e.g. Loose bathroom faucet requiring maintenance assessment."></textarea></label>
@@ -1601,8 +1631,13 @@ function addDamageRow(kind='submit'){
      <label>Notes <span class="field-hint">Optional</span><input class="dmg-notes" maxlength="500" autocomplete="off"></label>
      ${ui.charge?`<label class="full">Charge the guest <span class="field-hint">Leave ₱0 if the guest didn't cause it</span><div class="input-prefix"><span>₱</span><input type="number" min="0" step="50" class="dmg-charge" value="0" inputmode="numeric"></div></label>`:''}
    </div>`;
- el.querySelector('.dmg-remove').onclick=()=>{el.remove();numberDamageRows(kind);if(ui.charge)updateDepositSettlement();};
+ const ex=el.querySelector('.dmg-existing');
+ if(ex)ex.onchange=()=>{const t=tickets.find(x=>x.id===ex.value);if(!t)return;
+   const it=el.querySelector('.dmg-item');if(!it.value.trim())it.value=(t.item||t.issue||'').slice(0,80);
+   el.querySelector('.dmg-cat').value=t.category;};
+ el.querySelector('.dmg-remove').onclick=()=>{const check=el.dataset.check;el.remove();numberDamageRows(kind);if(check)repairRowRemoved(kind,check);if(ui.charge)updateDepositSettlement();};
  box.appendChild(el);numberDamageRows(kind);
+ return el;
 }
 function numberDamageRows(kind='submit'){
  const ui=DAMAGE_UI[kind],rowsEl=[...$(ui.box).children];
@@ -1637,11 +1672,114 @@ function collectDamages(kind){
    const pr=row.querySelector('.dmg-pr').value,notes=row.querySelector('.dmg-notes').value.trim();
    if(pr)d.priority=pr;if(notes)d.notes=notes;
    const ch=row.querySelector('.dmg-charge');if(ch)d.charge=Math.max(0,Math.round(+ch.value)||0);
+   const ex=row.querySelector('.dmg-existing');if(ex&&ex.value)d.existingTicketId=ex.value;
+   if(row.dataset.check)d.check=row.dataset.check;
    out.push(d);
  }
  if(!out.length){warn('Add the damaged item, or choose “No, nothing to report”.');return null;}
  return out;
 }
+/* Unticked equipment / damage checks (cleaning and checkout inspections).
+   Unticking one never sends anything to maintenance by itself: staff say whether
+   it needs repair. "Report to maintenance" adds a damage row for that check (the
+   work order is created when the form is sent); "No repair needed" is recorded
+   on the inspection. The server applies the same rule. */
+const REPAIR_UI={inspect:{cls:'inspect-check',list:'cleaning',checks:()=>INSPECT_CHECKS},checkout:{cls:'ri-check',list:'checkout',checks:()=>CHECKOUT_INSPECT_CHECKS}};
+let repairState={inspect:{},checkout:{}}; // per form: check label → 'report' | 'none'
+const isRepairCheck=(kind,label)=>Object.prototype.hasOwnProperty.call(REPAIR_CHECKS[REPAIR_UI[kind].list]||{},label);
+const repairAskHtml=(kind,label,i)=>isRepairCheck(kind,label)?`<div class="repair-ask hidden" data-kind="${kind}" data-ask="${i}" role="group" aria-label="${esc(label)}: does it need repair?"></div>`:'';
+const damageYes=kind=>(document.querySelector(`input[name=${DAMAGE_UI[kind].radio}]:checked`)||{}).value==='yes';
+function renderRepairAsk(kind,i,show=true){
+ const label=REPAIR_UI[kind].checks()[i],box=document.querySelector(`.repair-ask[data-kind="${kind}"][data-ask="${i}"]`);if(!box)return;
+ if(!show){box.classList.add('hidden');box.innerHTML='';return;}
+ const st=repairState[kind][label];
+ box.className=`repair-ask${st?' is-set':''}`;
+ box.innerHTML=st==='report'?`${icon('tool','sm')}<span class="grow">Will be reported to maintenance — describe it under “Damaged or not working”.</span><button type="button" class="link-btn" data-repair-undo>Change</button>`
+  :st==='none'?`${icon('check','sm')}<span class="grow">No repair needed — noted on the inspection.</span><button type="button" class="link-btn" data-repair-undo>Change</button>`
+  :`<span class="grow"><strong>Does this need repair?</strong> Unticking it doesn't notify maintenance on its own.</span><span class="repair-ask-actions"><button type="button" class="btn btn-secondary btn-sm" data-repair="report">${icon('tool','sm')}Report to maintenance</button><button type="button" class="btn btn-ghost btn-sm" data-repair="none">No repair needed</button></span>`;
+ box.querySelectorAll('[data-repair]').forEach(b=>b.onclick=()=>chooseRepair(kind,i,b.dataset.repair));
+ const undo=box.querySelector('[data-repair-undo]');if(undo)undo.onclick=()=>undoRepair(kind,i);
+}
+// Find (or add) the damage row for a check and label it with that check.
+function repairRow(kind,label){
+ const ui=DAMAGE_UI[kind],box=$(ui.box);
+ let row=[...box.querySelectorAll('.damage-item')].find(r=>r.dataset.check===label)
+   ||[...box.querySelectorAll('.damage-item')].find(r=>!r.dataset.check&&!r.querySelector('.dmg-item').value.trim()&&!r.querySelector('.dmg-desc').value.trim());
+ if(!row)row=addDamageRow(kind);
+ if(!row)return null;
+ row.dataset.check=label;row.querySelector('.dmg-for').textContent=` · for “${label}”`;
+ const cat=REPAIR_CHECKS[REPAIR_UI[kind].list][label];if(cat&&!row.querySelector('.dmg-item').value.trim())row.querySelector('.dmg-cat').value=cat;
+ return row;
+}
+function chooseRepair(kind,i,choice){
+ const label=REPAIR_UI[kind].checks()[i];
+ if(choice==='report'){
+   const yes=document.querySelector(`input[name=${DAMAGE_UI[kind].radio}][value=yes]`);
+   if(!yes.checked){yes.checked=true;yes.dispatchEvent(new Event('change'));}
+   const row=repairRow(kind,label);
+   if(!row)return warn('Up to 5 damaged items can be reported at once. Remove one or confirm the others need no repair.');
+   repairState[kind][label]='report';
+   renderRepairAsk(kind,i);
+   row.scrollIntoView({block:'nearest',behavior:'smooth'});setTimeout(()=>row.querySelector('.dmg-item').focus(),200);
+ }else{repairState[kind][label]='none';renderRepairAsk(kind,i);}
+ if(kind==='checkout')updateDepositSettlement();
+}
+// Drop an untouched row that was added for this check. If it was the only row,
+// the damage question goes back to "No" so the form doesn't ask for an empty item.
+function dropRepairRow(kind,label){
+ const ui=DAMAGE_UI[kind],box=$(ui.box);
+ const row=[...box.querySelectorAll('.damage-item')].find(r=>r.dataset.check===label);if(!row)return;
+ const untouched=!row.querySelector('.dmg-item').value.trim()&&!row.querySelector('.dmg-desc').value.trim();
+ if(untouched&&box.children.length>1){row.remove();numberDamageRows(kind);}
+ else if(untouched){box.innerHTML='';const no=document.querySelector(`input[name=${ui.radio}][value=no]`);no.checked=true;no.dispatchEvent(new Event('change'));}
+ else{delete row.dataset.check;row.querySelector('.dmg-for').textContent='';}
+}
+function undoRepair(kind,i){
+ const label=REPAIR_UI[kind].checks()[i];
+ if(repairState[kind][label]==='report')dropRepairRow(kind,label);
+ delete repairState[kind][label];renderRepairAsk(kind,i);
+ if(kind==='checkout')updateDepositSettlement();
+}
+function repairRowRemoved(kind,label){
+ if(repairState[kind][label]!=='report')return;
+ delete repairState[kind][label];
+ const i=REPAIR_UI[kind].checks().indexOf(label),cb=document.querySelector(`.${REPAIR_UI[kind].cls}[data-c="${i}"]`);
+ renderRepairAsk(kind,i,!!cb&&!cb.checked);
+}
+// A repair check was ticked or unticked.
+function repairCheckChanged(kind,i,checked){
+ const label=REPAIR_UI[kind].checks()[i];if(!isRepairCheck(kind,label))return;
+ if(checked){if(repairState[kind][label]==='report')dropRepairRow(kind,label);delete repairState[kind][label];renderRepairAsk(kind,i,false);}
+ else renderRepairAsk(kind,i);
+}
+// Switching "Did you find anything damaged?" to No clears the "report" answers.
+function repairDamageChoiceChanged(kind){
+ if(damageYes(kind))return;
+ REPAIR_UI[kind].checks().forEach((label,i)=>{if(repairState[kind][label]==='report'){delete repairState[kind][label];const cb=document.querySelector(`.${REPAIR_UI[kind].cls}[data-c="${i}"]`);renderRepairAsk(kind,i,!!cb&&!cb.checked);}});
+ $(DAMAGE_UI[kind].box).querySelectorAll('.damage-item').forEach(r=>{delete r.dataset.check;r.querySelector('.dmg-for').textContent='';});
+}
+// Unticked repair checks nobody has answered yet. `covered` says whether other reports
+// already cover them (damage rows not tied to a check, an "Other incident" sent to
+// maintenance, or damage the housekeeper already reported for this task).
+function unansweredRepairChecks(kind,covered=false){
+ const out=[];
+ document.querySelectorAll(`.${REPAIR_UI[kind].cls}`).forEach(cb=>{
+   const i=+cb.dataset.c,label=REPAIR_UI[kind].checks()[i];
+   if(cb.checked||!isRepairCheck(kind,label))return;
+   const st=repairState[kind][label];
+   if(st==='none'||(st==='report'&&damageYes(kind))||covered)return;
+   out.push(i);
+ });
+ return out;
+}
+function askAboutRepairs(kind,idx){
+ idx.forEach(i=>renderRepairAsk(kind,i));
+ const first=document.querySelector(`.repair-ask[data-kind="${kind}"][data-ask="${idx[0]}"]`);
+ if(first)first.scrollIntoView({block:'center',behavior:'smooth'});
+ const labels=idx.map(i=>`“${REPAIR_UI[kind].checks()[i]}”`);
+ warn(`${labels.join(' and ')} ${idx.length>1?'are':'is'} unticked. Say whether ${idx.length>1?'they need':'it needs'} repair.`);
+}
+const noRepairList=kind=>[...document.querySelectorAll(`.${REPAIR_UI[kind].cls}`)].map(cb=>!cb.checked&&repairState[kind][REPAIR_UI[kind].checks()[+cb.dataset.c]]==='none'?REPAIR_UI[kind].checks()[+cb.dataset.c]:null).filter(Boolean);
 function setDamageMode(){
  const on=syncDamageChoice('submit');
  $('submitTaskBtn').innerHTML=`${icon('check','sm')}${on?'Submit and report to maintenance':'Submit for inspection'}`;
@@ -1669,7 +1807,7 @@ async function submitTaskForInspection(e){
  // because the server keys each item to this task and submission.
  const out=await act(()=>API.post(`/api/housekeeping/tasks/${encodeURIComponent(id)}/submit`,{damages}),{
    button:$('submitTaskBtn'),
-   success:d=>{const k=d.tickets||[];return k.length?`Room ${t.room} submitted for inspection. Reported to maintenance: ${k.map(x=>x.ticketNo).join(', ')}.`:`Room ${t.room} submitted for inspection.`;}
+   success:d=>{const k=d.tickets||[];return k.length?`Room ${t.room} submitted for inspection — ${ticketSummary(k)}.`:`Room ${t.room} submitted for inspection.`;}
  });
  if(out)closeBackdrop('submitTaskBackdrop');
 }
@@ -1680,7 +1818,7 @@ async function submitTaskForInspection(e){
 let inspectResume=null,assessQueue=[];
 function leaveInspectionToAssess(ids){
  const id=$('inspectTaskId').value;
- inspectResume={taskId:id,checks:[...document.querySelectorAll('.inspect-check')].map(c=>c.checked),note:$('inspectNote').value};
+ inspectResume={taskId:id,checks:[...document.querySelectorAll('.inspect-check')].map(c=>c.checked),note:$('inspectNote').value,repair:{...repairState.inspect}};
  assessQueue=ids.slice(1);
  closeBackdrop('inspectBackdrop');
  openAssess(ids[0]);
@@ -1703,10 +1841,15 @@ function openInspect(id,resume){
  $('inspectTaskId').value=id;
  $('inspectTitle').textContent=`Inspect Room ${t.room}`;
  $('inspectDesc').innerHTML=`${esc(t.type)} by <strong>${esc(t.staff)}</strong>${t.reworked?' · re-submitted after recleaning':''}. Tick each item as you verify it — approval needs every item to pass.`;
- $('inspectChecklist').innerHTML=INSPECT_CHECKS.map((c,i)=>`<label class="check-row"><input type="checkbox" class="inspect-check" data-c="${i}"> ${c}</label>`).join('');
+ $('inspectChecklist').innerHTML=INSPECT_CHECKS.map((c,i)=>`<label class="check-row"><input type="checkbox" class="inspect-check" data-c="${i}"> ${c}</label>${repairAskHtml('inspect',c,i)}`).join('');
  $('inspectNote').value=resume?resume.note:'';
  if(resume)document.querySelectorAll('.inspect-check').forEach((c,i)=>{c.checked=!!resume.checks[i];});
  resetDamage('inspect');
+ // Answers about unticked damage checks survive a detour to assess a work order;
+ // a "report" answer was sent with that report, so it no longer needs a row.
+ repairState.inspect={};
+ if(resume&&resume.repair)Object.entries(resume.repair).forEach(([k,v])=>{if(v==='none')repairState.inspect[k]=v;});
+ document.querySelectorAll('.inspect-check').forEach((c,i)=>{if(!c.checked&&repairState.inspect[INSPECT_CHECKS[i]])renderRepairAsk('inspect',i);});
  $('inspectDamageReporter').innerHTML=reporterLine();
  const pending=tickets.filter(x=>x.room===t.room&&x.stage==='assessment');
  const note=$('inspectMaintNote');
@@ -1732,8 +1875,8 @@ function openInspect(id,resume){
    $('inspectApprove').disabled=!damage&&(done<boxes.length||pending.length>0);
    $('inspectApprove').title=damage?'':pending.length?'Assess the reported maintenance issue first':done<boxes.length?'Tick every item to approve':'';
  };
- document.querySelectorAll('.inspect-check').forEach(b=>b.onchange=sync);
- document.querySelectorAll('input[name=inspectDamage]').forEach(r=>r.onchange=sync);
+ document.querySelectorAll('.inspect-check').forEach(b=>b.onchange=()=>{repairCheckChanged('inspect',+b.dataset.c,b.checked);sync();});
+ document.querySelectorAll('input[name=inspectDamage]').forEach(r=>r.onchange=()=>{sync();repairDamageChoiceChanged('inspect');});
  sync();
  openBackdrop('inspectBackdrop');
 }
@@ -1742,13 +1885,21 @@ function openInspect(id,resume){
 async function reportInspectionDamage(t,btn){
  const damages=collectDamages('inspect');if(!damages)return null;
  const out=await act(()=>API.post(`/api/housekeeping/tasks/${encodeURIComponent(t.id)}/damage`,{damages}),{
-   button:btn,success:d=>`Reported to maintenance: ${(d.tickets||[]).map(x=>x.ticketNo).join(', ')}.`});
+   button:btn,success:d=>`Room ${t.room}: ${ticketSummary(d.tickets||[])}.`});
  return out?out.tickets||[]:null;
 }
 async function finishInspection(approved){
  const id=$('inspectTaskId').value;const t=tasks.find(x=>x.id===id);if(!t)return;
  const checklist=[...document.querySelectorAll('.inspect-check')].map(c=>c.checked);
  const damage=(document.querySelector('input[name=inspectDamage]:checked')||{}).value==='yes';
+ // Returning the room with "No damage or maintenance issues" unticked: say whether it needs
+ // repair, unless damage is being reported now or was already reported for this task.
+ if(!approved){
+   const already=tickets.some(x=>x.taskId===id&&x.stage!=='resolved');
+   const ask=unansweredRepairChecks('inspect',already||damage);
+   if(ask.length)return askAboutRepairs('inspect',ask);
+ }
+ const noRepairNeeded=noRepairList('inspect');
  if(damage){
    const made=await reportInspectionDamage(t,approved?$('inspectApprove'):$('inspectReject'));
    if(!made)return;
@@ -1764,7 +1915,7 @@ async function finishInspection(approved){
    const unchecked=checklist.filter(c=>!c).length;
    if(unchecked)return warn(`${unchecked} checklist item${unchecked>1?'s are':' is'} unticked. Approve only a fully passed room.`);
  }
- const ok=await act(()=>API.post(`/api/housekeeping/tasks/${encodeURIComponent(id)}/review`,{decision:approved?'approve':'reclean',checklist,note:$('inspectNote').value.trim()}),{
+ const ok=await act(()=>API.post(`/api/housekeeping/tasks/${encodeURIComponent(id)}/review`,{decision:approved?'approve':'reclean',checklist,note:$('inspectNote').value.trim(),...(approved?{}:{noRepairNeeded})}),{
    button:approved?$('inspectApprove'):$('inspectReject'),
    success:d=>approved?(d.roomStatus==='available'?`Room ${t.room} approved and now available.`:`Room ${t.room} approved. It stays ${ROOM_LABEL[d.roomStatus]||'unavailable'} until its guest or maintenance hold clears.`):`Room ${t.room} returned to ${t.staff} for recleaning.`
  });
@@ -1852,7 +2003,10 @@ function openRoomInspection(roomNo){
  $('roomInspectForm').dataset.room=roomNo;
  $('roomInspectTitle').textContent=`Inspect Room ${roomNo}`;
  $('roomInspectMeta').innerHTML=`<div><span>Room</span><strong>${roomNo} · ${r.type}</strong></div><div><span>Guest</span><strong>${esc(s.guest)}</strong></div><div><span>Booking</span><strong>${s.ref}</strong></div><div><span>Security deposit</span><strong>${money(s.deposit||0)}</strong></div>`;
- $('roomInspectChecklist').innerHTML=CHECKOUT_INSPECT_CHECKS.map((c,i)=>`<label class="check-row"><input type="checkbox" class="ri-check" checked data-c="${i}"> ${c}</label>`).join('');
+ $('roomInspectChecklist').innerHTML=CHECKOUT_INSPECT_CHECKS.map((c,i)=>`<label class="check-row"><input type="checkbox" class="ri-check" checked data-c="${i}"> ${c}</label>${repairAskHtml('checkout',c,i)}`).join('');
+ // Unticking an equipment check asks whether it needs repair (see renderRepairAsk).
+ repairState.checkout={};
+ document.querySelectorAll('.ri-check').forEach(b=>b.onchange=()=>repairCheckChanged('checkout',+b.dataset.c,b.checked));
  inspectFindings=[];
  resetDamage('checkout');
  $('roomInspectDamageReporter').innerHTML=reporterLine();$('roomInspectDamageReporter').hidden=true;
@@ -1872,6 +2026,12 @@ function renderInspectFindings(){
      <label class="photo-cell">Photos<button type="button" class="photo-upload" data-f-photo="${i}">${icon('camera','sm')} ${f.photos?`${f.photos} attached · add`:'Add photo'}</button></label>
      <label class="full">Description<textarea data-f-desc="${i}" placeholder="Describe the ${f.category.toLowerCase()}.">${esc(f.desc)}</textarea></label>
      <label class="full">Remarks<input data-f-remarks="${i}" value="${esc(f.remarks)}" placeholder="Optional remarks"></label>
+     ${f.category==='Other Incident'?`<div class="full finding-repair">
+       <label class="check-row"><input type="checkbox" data-f-repair="${i}"${f.repair?' checked':''}> Needs repair — also send to maintenance</label>
+       ${f.repair?`<div class="finding-repair-fields"><label><span>Issue category</span><select data-f-rcat="${i}">${DAMAGE_CATS.map(c=>`<option${f.repair.category===c?' selected':''}>${c}</option>`).join('')}</select></label>
+       <label><span>Urgency <span class="field-hint">Your suggestion</span></span><select data-f-rpr="${i}"><option value="">Let the supervisor decide</option>${['High','Medium','Low'].map(p=>`<option${f.repair.priority===p?' selected':''}>${p}</option>`).join('')}</select></label></div>
+       <p class="field-hint">A work order is created for Room ${esc($('roomInspectForm').dataset.room||'')} under your name, linked to this incident. If the room already has an open work order for it, the report is added there.</p>`:''}
+     </div>`:''}
    </div>
  </div>`).join('');
  box.querySelectorAll('[data-f-item]').forEach(el=>el.oninput=()=>{inspectFindings[+el.dataset.fItem].item=el.value;el.setAttribute('aria-invalid','false');});
@@ -1880,6 +2040,9 @@ function renderInspectFindings(){
  box.querySelectorAll('[data-f-desc]').forEach(el=>el.oninput=()=>{inspectFindings[+el.dataset.fDesc].desc=el.value;});
  box.querySelectorAll('[data-f-remarks]').forEach(el=>el.oninput=()=>{inspectFindings[+el.dataset.fRemarks].remarks=el.value;});
  box.querySelectorAll('[data-remove-finding]').forEach(b=>b.onclick=()=>{inspectFindings.splice(+b.dataset.removeFinding,1);renderInspectFindings();});
+ box.querySelectorAll('[data-f-repair]').forEach(el=>el.onchange=()=>{const f=inspectFindings[+el.dataset.fRepair];f.repair=el.checked?{category:'Other',priority:''}:null;renderInspectFindings();});
+ box.querySelectorAll('[data-f-rcat]').forEach(el=>el.onchange=()=>{inspectFindings[+el.dataset.fRcat].repair.category=el.value;});
+ box.querySelectorAll('[data-f-rpr]').forEach(el=>el.onchange=()=>{inspectFindings[+el.dataset.fRpr].repair.priority=el.value;});
  box.querySelectorAll('[data-f-photo]').forEach(el=>el.onclick=()=>{const i=+el.dataset.fPhoto;inspectFindings[i].photos=(inspectFindings[i].photos||0)+1;renderInspectFindings();});
  updateDepositSettlement();
 }
@@ -1897,8 +2060,9 @@ function updateDepositSettlement(){
  const applied=Math.min(deposit,damages),refund=Math.max(0,deposit-damages),extra=Math.max(0,damages-deposit);
  $('depositSettlement').innerHTML=depositBlock({deposit,damages,applied,refund,extra},'Calculated from the charges above');
  const charges=inspectFindings.length+dmg.filter(c=>c>0).length;
+ const toMaint=dmg.length+inspectFindings.filter(f=>f.category==='Other Incident'&&f.repair).length;
  const parts=[];
- if(dmg.length)parts.push(`${plural(dmg.length,'item')} to maintenance`);
+ if(toMaint)parts.push(`${plural(toMaint,'item')} to maintenance`);
  parts.push(charges?`${plural(charges,'charge')} · ${money(damages)}`:'no charges · full deposit refunded');
  $('roomInspectFootNote').innerHTML=parts.join(' · ')+(extra>0?` · <span class="warn-text">booking moves to Pending Damage Payment</span>`:'');
  $('submitInspectionBtn').textContent=dmg.length||inspectFindings.length?'Submit inspection':'Submit — no issues found';
@@ -1912,17 +2076,31 @@ async function submitRoomInspection(){
  const id=room.stay.inspectionId;
  if(!id)return warn('This room has no open checkout inspection.');
  const checklist=[...document.querySelectorAll('.ri-check')].map(c=>c.checked);
- const findings=inspectFindings.map(f=>({category:f.category,item:f.item.trim(),description:f.desc||'',qty:Math.max(1,Math.round(+f.qty)||1),cost:Math.max(0,Math.round(+f.cost)||0),photos:f.photos||0,remarks:f.remarks||''}));
+ const findings=inspectFindings.map(f=>({category:f.category,item:f.item.trim(),description:f.desc||'',qty:Math.max(1,Math.round(+f.qty)||1),cost:Math.max(0,Math.round(+f.cost)||0),photos:f.photos||0,remarks:f.remarks||'',
+   ...(f.category==='Other Incident'&&f.repair?{repair:{category:f.repair.category,...(f.repair.priority?{priority:f.repair.priority}:{})}}:{})}));
+ const damageOn=(document.querySelector('input[name=roomInspectDamage]:checked')||{}).value==='yes';
+ // Unticked equipment checks must be reported or confirmed as needing no repair.
+ const covered=(damageOn&&[...$('roomInspectDamageItems').querySelectorAll('.damage-item')].some(r=>!r.dataset.check))||findings.some(f=>f.repair);
+ const ask=unansweredRepairChecks('checkout',covered);
+ if(ask.length)return askAboutRepairs('checkout',ask);
  let damages=[];
- if((document.querySelector('input[name=roomInspectDamage]:checked')||{}).value==='yes'){damages=collectDamages('checkout');if(!damages)return;}
- const ok=await act(()=>API.post(`/api/inspections/${encodeURIComponent(id)}/submit`,{checklist,findings,damages,remarks:$('roomInspectRemarks').value.trim()}),
+ if(damageOn){damages=collectDamages('checkout');if(!damages)return;}
+ const noRepairNeeded=noRepairList('checkout');
+ const ok=await act(()=>API.post(`/api/inspections/${encodeURIComponent(id)}/submit`,{checklist,findings,damages,noRepairNeeded,remarks:$('roomInspectRemarks').value.trim()}),
    {button:$('submitInspectionBtn'),success:d=>{
      const k=d.tickets||[],parts=[];
      if(d.settlement.damages>0)parts.push(`${money(d.settlement.damages)} charged to the guest`);
-     if(k.length)parts.push(`sent to maintenance: ${k.map(x=>x.ticketNo).join(', ')}`);
+     if(k.length)parts.push(ticketSummary(k));
      return parts.length?`Room ${roomNo} inspected — ${parts.join('; ')}.`:`Inspection submitted — no issues found for Room ${roomNo}.`;
    }});
- if(ok){closeBackdrop('roomInspectBackdrop');go('inspection');}
+ if(ok){
+   closeBackdrop('roomInspectBackdrop');go('inspection');
+   // The supervisor assesses the new work orders she just reported, one after another.
+   if(currentUser.role==='supervisor'){
+     const ids=(ok.tickets||[]).filter(k=>!k.reused&&tickets.some(x=>x.id===k.id&&x.stage==='assessment')).map(k=>k.id);
+     if(ids.length){inspectResume=null;assessQueue=ids.slice(1);setTimeout(()=>openAssess(ids[0]),150);}
+   }
+ }
  else updateDepositSettlement();
 }
 
@@ -2032,6 +2210,7 @@ function openTicketUpdate(id){
  $('maintenanceAvailHint').textContent=r&&r.stay?`Room ${t.room} has a guest in it, so its availability won't change.`:`Room ${t.room} is currently ${ROOM_LABEL[r?.status]||'—'}. Availability only changes rooms with no guest in them.`;
  openBackdrop('maintenanceUpdateBackdrop');
 }
+const SOURCE_SHORT={cleaning:' while cleaning',inspection:' at the cleaning inspection',checkout:' at the checkout inspection'};
 function ticketCard(t){
  const step=TICKET_ACTIVE.indexOf(t.status);
  const late=t.eta&&t.stage!=='resolved'&&new Date(t.eta)<new Date();
@@ -2044,7 +2223,7 @@ function ticketCard(t){
    <span class="li-lead${t.stage==='resolved'?' tone-success':t.priority==='High'?' tone-danger':''}">${t.room}</span>
    <div style="min-width:0">
      <div class="wo-title">${esc(t.issue)}</div>
-     <p class="wo-sub">${esc(t.ticketNo||'')} · ${t.category} · reported by ${esc(t.reportedBy)}${t.source==='cleaning'?' while cleaning':''} on ${fmtDT(t.reportedAt)}</p>
+     <p class="wo-sub">${esc(t.ticketNo||'')} · ${t.category} · reported by ${esc(t.reportedBy)}${SOURCE_SHORT[t.source]||''} on ${fmtDT(t.reportedAt)}${t.reports>1?` · reported ${t.reports}×`:''}</p>
      <div class="wo-tags">
        ${prioTag(t.priority)}
        ${chip(t.status,ticketTone(t),{dot:true})}
@@ -2052,6 +2231,7 @@ function ticketCard(t){
        ${t.eta?`<span class="${late?'warn-text':''}">${icon('clock','sm')}${t.stage==='resolved'?'Resolved '+fmtDT(t.resolvedAt):'ETA '+fmtDT(t.eta)}${late?' · past ETA':''}</span>`:''}
        ${t.parts?`<span>${icon('box','sm')}${esc(t.parts)}</span>`:''}
      </div>
+     ${t.stage==='assessment'&&currentUser.role!=='supervisor'?`<p class="wo-impact">${icon('clock','sm')}Awaiting the supervisor's assessment — it can be worked on once it is forwarded.</p>`:''}
      ${t.impact&&t.stage!=='resolved'?`<p class="wo-impact">${icon(t.impact==='Room must be taken offline'?'alert':'info','sm')}${t.impact}</p>`:''}
      ${t.stage==='assigned'?`<div class="wo-progress" aria-label="Repair stage ${step+1} of ${TICKET_ACTIVE.length}">${TICKET_ACTIVE.map((s,i)=>`<i class="${i<step?'on':i===step?'cur':''}" title="${s}"></i>`).join('')}</div>`:''}
    </div>
@@ -2067,11 +2247,10 @@ function renderTickets(){
  }
  let sf=$('ticketStatusFilter').value;const pf=$('ticketPriorityFilter').value,cf=$('ticketCategoryFilter').value;
  const isSup=currentUser.role==='supervisor',isTech=currentUser.role==='maintenance';
- if(isTech&&sf==='open'){sf='all';$('ticketStatusFilter').value='all';}
- setPageSubtitle('maintenance',isSup?'Create tickets, assess reported issues, then forward them to a technician.':isTech?'Work orders forwarded to maintenance by the housekeeping supervisor.':'Work orders assessed by the supervisor and assigned to technicians.');
+ setPageSubtitle('maintenance',isSup?'Create tickets, assess reported issues, then forward them to a technician.':isTech?'Work orders forwarded by the housekeeping supervisor, and newly reported issues waiting for assessment.':'Work orders assessed by the supervisor and assigned to technicians.');
  const assessN=tickets.filter(t=>t.stage==='assessment').length;
  $('maintenanceStats').innerHTML=statStrip([
-   !isTech&&{label:'Awaiting assessment',value:assessN,sub:'with the supervisor',attn:assessN>0&&isSup},
+   {label:'Awaiting assessment',value:assessN,sub:'with the supervisor',attn:assessN>0&&isSup},
    {label:'Active work orders',value:tickets.filter(t=>t.stage==='assigned').length,sub:'being worked on'},
    {label:'High priority',value:tickets.filter(t=>t.stage!=='resolved'&&t.priority==='High').length,sub:'urgent repairs',attn:tickets.some(t=>t.stage!=='resolved'&&t.priority==='High')},
    {label:'Waiting for parts',value:tickets.filter(t=>t.status==='Waiting for parts').length,sub:'blocked'},
@@ -2081,13 +2260,11 @@ function renderTickets(){
  const assess=tickets.filter(t=>t.stage==='assessment');
  $('assessmentQueue').innerHTML=(isSup&&assess.length)?`<div style="margin-bottom:16px">${card('Awaiting your assessment','Set priority and room impact before forwarding to maintenance',
    listOf(assess.map(t=>listItem({lead:t.room,leadTone:'warning',title:esc(t.issue),sub:`${t.category} · reported by ${esc(t.reportedBy)} · ${fmtDT(t.reportedAt)}`,actions:`<button class="btn btn-primary btn-sm" data-assess="${t.id}" type="button">Assess</button>`}))),'',{flush:true,icon:'alert-circle',count:assess.length,attn:true})}</div>`:'';
- const segOpts=[{value:'all',label:'All open',count:isTech?tickets.filter(t=>t.stage==='assigned').length:openTickets().length}];
- if(!isTech)segOpts.push({value:'open',label:'Awaiting assessment',count:assessN});
+ const segOpts=[{value:'all',label:'All open',count:openTickets().length},{value:'open',label:'Awaiting assessment',count:assessN}];
  segOpts.push({value:'active',label:'In progress',count:tickets.filter(t=>t.stage==='assigned').length},{value:'Resolved',label:'Resolved',count:tickets.filter(t=>t.stage==='resolved').length});
  $('ticketSeg').innerHTML=segmented('ticketStatusFilter',segOpts,sf,'maintenance');
- // Main queue — maintenance staff only see forwarded work orders
+ // Main queue — maintenance staff see everything reported; they can only update forwarded work orders
  let list=tickets.filter(t=>t.stage!=='resolved');
- if(isTech)list=list.filter(t=>t.stage==='assigned');
  if(sf==='open')list=list.filter(t=>t.stage==='assessment');
  else if(sf==='active')list=list.filter(t=>t.stage==='assigned');
  else if(sf==='Resolved')list=tickets.filter(t=>t.stage==='resolved');
@@ -2110,6 +2287,7 @@ function showTicketLog(id){
  openDrawer({eyebrow:`Work order · Room ${t.room}`,title:t.issue,meta:prioTag(t.priority)+chip(t.status,ticketTone(t),{dot:true}),
    body:`<section class="drawer-section"><h3>${icon('file','sm')}Details</h3>${kv([
      ['Work order',esc(t.ticketNo||'—')],['Reported by',esc(t.reportedBy),fmtDT(t.reportedAt)],['How it was reported',ticketSource(t)],
+     t.reports>1&&['Reports',`${t.reports} reports of the same problem`,'See the activity log'],
      t.item&&['Item',esc(t.item)],['What is wrong',esc(t.description||t.issue),'','full'],t.notes&&['Notes',esc(t.notes),'','full'],
      t.suggestedPriority&&['Suggested urgency',esc(t.suggestedPriority)],
      ['Category',t.category],['Room impact',t.impact||'Not assessed yet'],
@@ -3222,7 +3400,7 @@ function wire(){
 
  // Room inspections (checkout)
  document.querySelectorAll('[data-add-finding]').forEach(b=>b.onclick=()=>{
-   inspectFindings.push({category:b.dataset.addFinding,item:'',qty:1,cost:0,desc:'',remarks:'',photos:0});
+   inspectFindings.push({category:b.dataset.addFinding,item:'',qty:1,cost:0,desc:'',remarks:'',photos:0,repair:null});
    renderInspectFindings();
    setTimeout(()=>document.querySelector(`[data-f-item="${inspectFindings.length-1}"]`)?.focus(),20);
  });
@@ -3247,7 +3425,7 @@ function wire(){
    const item=$('issueItem').value.trim(),notes=$('issueNotes').value.trim(),pr=$('issuePriority').value;
    if(item)body.item=item;if(notes)body.notes=notes;if(pr)body.priority=pr;
    const made=await act(()=>API.post('/api/maintenance',body),{button:$('issueSubmitBtn'),
-     success:d=>sup?`${d.ticketNo} created for Room ${room}. Assess it to forward it to maintenance.`:`${d.ticketNo} sent to the housekeeping supervisor.`});
+     success:d=>d.reused?`Room ${room} already has ${d.ticketNo} open for this problem — your report was added to it (no duplicate).`:sup?`${d.ticketNo} created for Room ${room}. Assess it to forward it to maintenance.`:`${d.ticketNo} sent to the housekeeping supervisor.`});
    if(made){
      closeBackdrop('issueModalBackdrop');form.reset();delete form.dataset.rid;
      if(sup&&made.id&&tickets.some(x=>x.id===made.id&&x.stage==='assessment'))openAssess(made.id);
@@ -3259,7 +3437,7 @@ function wire(){
  $('damageAddBtn').onclick=()=>{addDamageRow('submit');const rowsEl=$('damageItems').children;rowsEl[rowsEl.length-1].querySelector('.dmg-item').focus();};
  $('inspectDamageAddBtn').onclick=()=>{addDamageRow('inspect');const rowsEl=$('inspectDamageItems').children;rowsEl[rowsEl.length-1].querySelector('.dmg-item').focus();};
  $('roomInspectDamageAddBtn').onclick=()=>{addDamageRow('checkout');const rowsEl=$('roomInspectDamageItems').children;rowsEl[rowsEl.length-1].querySelector('.dmg-item').focus();updateDepositSettlement();};
- document.querySelectorAll('input[name=roomInspectDamage]').forEach(r=>r.onchange=()=>{$('roomInspectDamageReporter').hidden=!syncDamageChoice('checkout');updateDepositSettlement();});
+ document.querySelectorAll('input[name=roomInspectDamage]').forEach(r=>r.onchange=()=>{$('roomInspectDamageReporter').hidden=!syncDamageChoice('checkout');repairDamageChoiceChanged('checkout');updateDepositSettlement();});
  $('roomInspectDamageItems').addEventListener('input',e=>{if(e.target.classList.contains('dmg-charge'))updateDepositSettlement();});
  $('assessForm').onsubmit=async e=>{
    e.preventDefault();

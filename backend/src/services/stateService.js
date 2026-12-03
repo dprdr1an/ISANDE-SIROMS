@@ -6,8 +6,9 @@
  * holds.
  *
  * Least privilege: each collection is only included for roles that use it.
- * Maintenance never receives tickets awaiting assessment; only the front desk
- * and managers receive financial data and guest contact details.
+ * Maintenance sees tickets awaiting assessment read-only (they can only work
+ * on assessed ones); only the front desk and managers receive financial data
+ * and guest contact details.
  */
 const M = require('../models');
 const B = require('../config/business');
@@ -61,6 +62,9 @@ const vmTicket = t => ({
   reportedBy: t.reportedByName || 'Unknown', reportedById: t.reportedBy ? String(t.reportedBy) : null,
   reportedAt: isoLocal(t.reportedAt), resolvedAt: t.resolvedAt ? isoLocal(t.resolvedAt) : undefined,
   item: t.item || '', notes: t.notes || '', suggestedPriority: t.suggestedPriority || null, source: t.source || 'report', taskId: t.task ? String(t.task) : null, incidentRef: t.incident ? String(t.incident) : null,
+  inspectionId: t.inspection ? String(t.inspection) : null, inspectionRound: t.inspectionRound ?? null,
+  // How many times the issue was reported (the original report plus reports added to this work order).
+  reports: 1 + (t.history || []).filter(h => /^Also reported/.test(h.what)).length,
   parts: t.parts, history: t.history.map(h => ({ when: isoLocal(h.at), who: h.byName || 'Unknown', what: h.what }))
 });
 const vmRequest = q => ({ id: String(q._id), requestNo: q.requestNo, room: q.roomNumber, guest: q.guestName, items: q.items.map(i => ({ name: i.name, qty: i.qty, price: i.unitPrice })), notes: q.notes, status: q.status, createdAt: isoLocal(q.createdAt), by: q.createdByName });
@@ -89,7 +93,7 @@ async function buildState(user) {
     M.Inspection.find({}).limit(2000),
     M.Incident.find().sort({ reportedAt: -1 }).limit(1000),
     M.HousekeepingTask.find().sort({ assignedAt: -1 }).limit(1000),
-    M.MaintenanceTicket.find(role === 'maintenance' ? { stage: { $ne: 'assessment' } } : {}).sort({ reportedAt: -1 }).limit(1000),
+    M.MaintenanceTicket.find({}).sort({ reportedAt: -1 }).limit(1000),
     want.requests ? M.GuestRequest.find().sort({ createdAt: -1 }).limit(500) : none,
     M.LostItem.find().sort({ foundAt: -1 }).limit(500),
     want.inventory ? M.InventoryItem.find().sort({ category: 1, name: 1 }) : none,
@@ -130,7 +134,7 @@ async function buildState(user) {
     shift: { isTimedIn: !!shift, in: shift ? clockLabel(shift.timeIn) : '—' },
     meta: {
       today: today(), timezone: env.APP_TIMEZONE, deposit: B.DEPOSIT, currency: B.CURRENCY, roomTypes: B.ROOM_TYPES,
-      permissions: B.PAGE_PERMISSIONS, inspectChecks: B.INSPECT_CHECKS, checkoutChecks: B.CHECKOUT_INSPECT_CHECKS, requestCatalog: B.REQUEST_CATALOG,
+      permissions: B.PAGE_PERMISSIONS, inspectChecks: B.INSPECT_CHECKS, checkoutChecks: B.CHECKOUT_INSPECT_CHECKS, repairChecks: B.REPAIR_CHECKS, requestCatalog: B.REQUEST_CATALOG,
       housekeepers: staffUsers.filter(u => u.role === 'housekeeper').map(u => ({ id: String(u._id), name: u.name })),
       technicians: staffUsers.filter(u => u.role === 'maintenance').map(u => ({ id: String(u._id), name: u.name }))
     },

@@ -212,6 +212,11 @@ test('C. check-in and checkout with inspection and deposit settlement', async t 
     assert.equal(insp.status, 200, JSON.stringify(insp.body));
     assert.deepEqual(insp.data.settlement, { deposit: 1000, damages: 1500, applied: 1000, refund: 0, extra: 500 });
     assert.equal(insp.data.incidents.length, 2);
+    // the damaged mirror also goes to maintenance (linked to the charge and this inspection); the missing towels do not
+    assert.equal(insp.data.tickets.length, 1);
+    const wo = insp.data.tickets[0], mirrorInc = insp.data.incidents.find(i => i.item === 'Bathroom mirror');
+    assert.equal(wo.item, 'Bathroom mirror'); assert.equal(wo.room, '101'); assert.equal(wo.source, 'checkout'); assert.equal(wo.reportedBy, 'Ana Cruz');
+    assert.equal(wo.incidentRef, mirrorInc._id); assert.equal(wo.inspectionId, st.stay.inspectionId); assert.equal(wo.stage, 'assessment');
     assert.equal((await hk.post(`/api/inspections/${st.stay.inspectionId}/submit`, { findings: [] })).status, 409, 'cannot inspect twice');
     const res = (await fd.get('/api/reservations/SSR-0714')).data;
     assert.equal(res.status, 'Pending Damage Payment');
@@ -267,6 +272,10 @@ test('D. housekeeping workflow and supervisor-only approval', async () => {
   const s = await state(sup);
   const task = s.tasks.find(x => x.room === '101' && x.status === 'Assigned' && x.kind !== 'inspection');
   const ana = s.meta.housekeepers.find(h => h.name === 'Ana Cruz');
+  // Room 101's checkout inspection sent the cracked mirror to maintenance (test C); the supervisor assesses it first.
+  const mirror = s.tickets.find(x => x.room === '101' && x.stage === 'assessment');
+  assert.ok(mirror, 'checkout damage is waiting for assessment');
+  assert.equal((await sup.post(`/api/maintenance/${mirror.id}/assess`, { priority: 'Low', impact: 'Room can stay in use', technicianId: s.meta.technicians[0].id })).status, 200);
   assert.equal((await sup.post('/api/housekeeping/tasks', { roomNumber: '101', assigneeId: ana.id, type: 'Recleaning', priority: 'Normal' })).status, 409, 'one open task per room');
   assert.equal((await hk.patch(`/api/housekeeping/tasks/${task.id}/assign`, { assigneeId: ana.id })).status, 403);
   assert.equal((await sup.patch(`/api/housekeeping/tasks/${task.id}/assign`, { assigneeId: ana.id, priority: 'High' })).status, 200);
@@ -300,8 +309,9 @@ test('E. maintenance: report → assess → repair → resolve', async () => {
   assert.equal(rep.status, 201); assert.equal(rep.data.stage, 'assessment');
   assert.equal((await hk.post('/api/maintenance', { roomNumber: '105', category: 'Plumbing', description: 'Shower head leaking. Water on floor.', clientRequestId: 'wo-test-0001' })).data.id, rep.data.id);
   const id = rep.data.id;
-  assert.ok(!(await mt.get('/api/maintenance')).data.some(x => x.id === id), 'technicians cannot see unassessed tickets');
-  assert.equal((await mt.get(`/api/maintenance/${id}`)).status, 404);
+  // Technicians see it as "awaiting assessment" but cannot work on it until the supervisor forwards it.
+  assert.equal((await mt.get('/api/maintenance')).data.find(x => x.id === id).stage, 'assessment', 'technicians see unassessed tickets');
+  assert.equal((await mt.get(`/api/maintenance/${id}`)).status, 200);
   assert.equal((await mt.post(`/api/maintenance/${id}/updates`, { status: 'Repair in progress', availability: 'Keep room offline', eta: '2030-01-01T10:00', notes: 'Started' })).status, 403);
   assert.equal((await hk.post(`/api/maintenance/${id}/assess`, { priority: 'High', impact: 'Room must be taken offline', technicianId: carlo.id })).status, 403);
   const as = await sup.post(`/api/maintenance/${id}/assess`, { priority: 'High', impact: 'Room must be taken offline', technicianId: carlo.id, note: 'Guest arriving tomorrow' });
@@ -346,7 +356,8 @@ test('M. maintenance reporting: three ways in, one work order, reporter from the
     const again = await sup.post('/api/maintenance', { roomNumber: '103', category: 'Electrical', item: 'Wall socket', description: 'Wall socket sparks when a plug is inserted.', clientRequestId: 'sup-ticket-0001' });
     assert.equal(again.data.id, r.data.id, 'retry returns the same ticket');
     assert.ok((await sup.get('/api/maintenance')).data.some(x => x.id === r.data.id), 'supervisor sees it');
-    assert.ok(!(await mt.get('/api/maintenance')).data.some(x => x.id === r.data.id), 'not forwarded yet');
+    assert.equal((await mt.get('/api/maintenance')).data.find(x => x.id === r.data.id).stage, 'assessment', 'maintenance sees it, not forwarded yet');
+    assert.equal((await mt.post(`/api/maintenance/${r.data.id}/updates`, { status: 'Accepted', availability: 'Keep room offline', eta: '2030-01-01T10:00', notes: 'early' })).status, 403);
     assert.equal((await sup.post(`/api/maintenance/${r.data.id}/updates`, { status: 'Repair in progress', availability: 'Keep room offline', eta: '2030-01-01T10:00', notes: 'x' })).status, 403, 'supervisor cannot do technician updates');
     const as = await sup.post(`/api/maintenance/${r.data.id}/assess`, { priority: 'High', impact: 'Room can stay in use', technicianId: carlo.id });
     assert.equal(as.status, 200); assert.equal(as.data.reportedBy, 'Liza Mendoza', 'assessment keeps the reporter');
@@ -392,9 +403,9 @@ test('M. maintenance reporting: three ways in, one work order, reporter from the
     assert.equal(tk.reportedBy, 'Ana Cruz'); assert.equal(tk.reportedById, ana.id); assert.equal(tk.item, 'Bathroom faucet'); assert.equal(tk.stage, 'assessment');
     const retry = await hk.post(`/api/housekeeping/tasks/${task.id}/submit`, { damages });
     assert.equal(retry.status, 409); assert.equal(await ticketsFor({ task: task.id }), 1, 'retry does not create another ticket');
-    // the supervisor sees it; maintenance does not until it is assessed; approval waits
+    // the supervisor sees it; maintenance sees it as awaiting assessment; approval waits
     assert.ok((await sup.get('/api/maintenance')).data.some(x => x.id === faucetId));
-    assert.ok(!(await mt.get('/api/maintenance')).data.some(x => x.id === faucetId));
+    assert.equal((await mt.get('/api/maintenance')).data.find(x => x.id === faucetId).stage, 'assessment');
     const ap = await sup.post(`/api/housekeeping/tasks/${task.id}/review`, { decision: 'approve', checklist: [true, true, true, true, true] });
     assert.equal(ap.status, 409); assert.equal(ap.error.code, 'ASSESSMENT_PENDING');
     assert.notEqual((await room(fd, '301')).status, 'available');
@@ -520,6 +531,250 @@ test('M. maintenance reporting: three ways in, one work order, reporter from the
     const x = (await sup.get(`/api/maintenance/${legacy._id}`)).data;
     assert.equal(x.reportedBy, 'Unknown');
     await M.MaintenanceTicket.deleteOne({ _id: legacy._id });
+  });
+});
+
+/* ---------------- TEST O: automatic maintenance tickets on every damage-reporting path ---------------- */
+// The ten scenarios of the "automatic maintenance ticket creation" requirement. Each one checks
+// the work order in MongoDB (not only the API reply): room, reporter from the session, the
+// task or inspection it came from, that maintenance can see and process it, and no duplicates.
+test('O. automatic maintenance tickets: both roles, both inspection types, no duplicates', async t => {
+  const s0 = await state(sup);
+  const ana = s0.meta.housekeepers.find(h => h.name === 'Ana Cruz');
+  const joy = s0.meta.housekeepers.find(h => h.name === 'Joy Ramos');
+  const carlo = s0.meta.technicians.find(x => x.name === 'Carlo Diaz');
+  const ids = Object.fromEntries((await M.User.find({ staffId: { $in: ['2211', '2212', '3344'] } })).map(u => [u.staffId, String(u._id)]));
+  const ANA = ids['2211'], JOY = ids['2212'], LIZA = ids['3344'];
+  const count = f => M.MaintenanceTicket.countDocuments(f);
+  const doc = id => M.MaintenanceTicket.findById(id);
+  const merges = d => d.history.filter(h => /^Also reported/.test(h.what));
+  // Maintenance sees the work order (read-only while it awaits assessment), then works on it once assessed.
+  async function maintenanceSees(id) {
+    const listed = (await mt.get('/api/maintenance')).data.find(x => x.id === id);
+    assert.ok(listed, 'listed for maintenance staff');
+    assert.equal((await mt.get(`/api/maintenance/${id}`)).status, 200);
+    return listed;
+  }
+  async function assessAndProcess(id, availability = 'Keep room offline', status = 'Repair in progress') {
+    assert.equal((await sup.post(`/api/maintenance/${id}/assess`, { priority: 'Medium', impact: 'Room can stay in use', technicianId: carlo.id })).status, 200);
+    const up = await mt.post(`/api/maintenance/${id}/updates`, { status, availability, eta: '2030-01-01T10:00', notes: 'Working on it' });
+    assert.equal(up.status, 200, JSON.stringify(up.body));
+    return up.data;
+  }
+
+  let task303, faucet;
+  await t.test('1. housekeeper reports damage when submitting a cleaned room (cleaning inspection)', async () => {
+    const mk = await sup.post('/api/housekeeping/tasks', { roomNumber: '303', assigneeId: ana.id, type: 'Deep cleaning', priority: 'Normal' });
+    assert.equal(mk.status, 201, JSON.stringify(mk.body)); task303 = mk.data.id;
+    assert.equal((await hk.post(`/api/housekeeping/tasks/${task303}/start`)).status, 200);
+    const sub = await hk.post(`/api/housekeeping/tasks/${task303}/submit`, { damages: [
+      { item: 'Bathroom faucet', category: 'Plumbing', description: 'Faucet base is loose and wobbles.', priority: 'Medium', reportedBy: joy.id, reportedByName: 'Joy Ramos' }
+    ] });
+    assert.equal(sub.status, 200, JSON.stringify(sub.body));
+    assert.equal(sub.data.status, 'Ready for Inspection');
+    assert.equal(sub.data.tickets.length, 1); assert.equal(sub.data.tickets[0].reused, false);
+    faucet = sub.data.tickets[0].id;
+    const d = await doc(faucet);
+    assert.ok(d, 'saved in MongoDB');
+    assert.equal(d.roomNumber, '303'); assert.equal(d.item, 'Bathroom faucet'); assert.match(d.issue, /Bathroom faucet/);
+    assert.equal(String(d.reportedBy), ANA, 'reporter is the signed-in housekeeper, not the name in the body'); assert.equal(d.reportedByName, 'Ana Cruz');
+    assert.equal(String(d.task), task303); assert.equal(d.source, 'cleaning'); assert.equal(d.inspectionRound, 0);
+    assert.equal(d.stage, 'assessment'); assert.equal(d.status, 'Awaiting assessment');
+    assert.equal((await maintenanceSees(faucet)).stage, 'assessment');
+    assert.equal((await mt.post(`/api/maintenance/${faucet}/updates`, { status: 'Accepted', availability: 'Keep room offline', eta: '2030-01-01T10:00', notes: 'too early' })).status, 403, 'not workable before assessment');
+    assert.notEqual((await room(fd, '303')).status, 'maintenance', 'reporting alone does not take the room offline');
+  });
+
+  await t.test('8. supervisor confirms the issue the housekeeper reported: the same work order is reused', async () => {
+    const url = `/api/housekeeping/tasks/${task303}/damage`;
+    const body = { damages: [{ item: 'Faucet', category: 'Plumbing', description: 'Confirmed: faucet is loose at the base.', reportedBy: ana.id }] };
+    const r = await sup.post(url, body);
+    assert.equal(r.status, 201, JSON.stringify(r.body));
+    assert.equal(r.data.tickets.length, 1); assert.equal(r.data.tickets[0].id, faucet); assert.equal(r.data.tickets[0].reused, true);
+    assert.equal(await count({ roomNumber: '303' }), 1, 'no second ticket for the same faucet');
+    let d = await doc(faucet);
+    assert.equal(String(d.reportedBy), ANA, 'original reporter kept'); assert.equal(d.history[0].byName, 'Ana Cruz', 'original history kept');
+    assert.equal(merges(d).length, 1); assert.equal(merges(d)[0].byName, 'Liza Mendoza'); assert.match(merges(d)[0].what, /cleaning inspection/);
+    // a retried request does not add the report twice
+    assert.equal((await sup.post(url, body)).data.tickets[0].id, faucet);
+    d = await doc(faucet); assert.equal(merges(d).length, 1, 'retry is idempotent');
+    // wording the matcher would not join, but the supervisor picked the open work order explicitly
+    const pick = await sup.post(url, { damages: [{ item: 'Sink tap', category: 'Plumbing', description: 'Same leak seen from the sink side.', existingTicketId: faucet }] });
+    assert.equal(pick.data.tickets[0].id, faucet); assert.equal(pick.data.tickets[0].reused, true);
+    assert.equal(await count({ roomNumber: '303' }), 1);
+  });
+
+  let rod, drain;
+  await t.test('2 + 10. supervisor reports other damage in the same inspection: separate work orders', async () => {
+    const r = await sup.post(`/api/housekeeping/tasks/${task303}/damage`, { damages: [
+      { item: 'Curtain rod', category: 'Furniture / Fixture', description: 'Curtain rod came off the wall bracket.' },
+      { item: 'Bathroom drain', category: 'Plumbing', description: 'Shower drain is clogged and slow.' }
+    ] });
+    assert.equal(r.status, 201, JSON.stringify(r.body));
+    [rod, drain] = r.data.tickets.map(x => x.id);
+    assert.ok(r.data.tickets.every(x => !x.reused)); assert.ok(rod !== faucet && drain !== faucet && rod !== drain, 'different items stay separate');
+    assert.equal(await count({ roomNumber: '303' }), 3);
+    for (const id of [rod, drain]) {
+      const d = await doc(id);
+      assert.equal(String(d.reportedBy), LIZA); assert.equal(d.roomNumber, '303'); assert.equal(String(d.task), task303);
+      assert.equal(d.source, 'inspection'); assert.equal(d.inspectionRound, 0); assert.equal(d.stage, 'assessment');
+      await maintenanceSees(id);
+    }
+  });
+
+  await t.test('5 (cleaning). an unticked damage check is accepted once the damage is reported; re-reporting reuses', async () => {
+    const back = await sup.post(`/api/housekeeping/tasks/${task303}/review`, { decision: 'reclean', checklist: [true, true, true, true, false], note: 'Wipe the bathroom again' });
+    assert.equal(back.status, 200, JSON.stringify(back.body));
+    const tk = await M.HousekeepingTask.findById(task303);
+    assert.equal(tk.inspections[0].checklist[4].repair, 'reported');
+    const again = await hk.post(`/api/housekeeping/tasks/${task303}/submit`, { damages: [{ item: 'bathroom FAUCET', category: 'Plumbing', description: 'Still loose after recleaning.' }] });
+    assert.equal(again.status, 200, JSON.stringify(again.body));
+    assert.equal(again.data.tickets[0].id, faucet); assert.equal(again.data.tickets[0].reused, true);
+    assert.equal(await count({ roomNumber: '303' }), 3);
+    // all three assessed and processed through the normal maintenance workflow; then the room is approved
+    for (const id of [faucet, rod, drain]) assert.equal((await sup.post(`/api/maintenance/${id}/assess`, { priority: 'Low', impact: 'Room can stay in use', technicianId: carlo.id })).status, 200);
+    const ok = await sup.post(`/api/housekeeping/tasks/${task303}/review`, { decision: 'approve', checklist: [true, true, true, true, true] });
+    assert.equal(ok.status, 200, JSON.stringify(ok.body)); assert.equal(ok.data.roomStatus, 'available');
+    const done = await mt.post(`/api/maintenance/${faucet}/updates`, { status: 'Resolved', availability: 'Return to available', eta: '2030-01-01T10:00', notes: 'Faucet tightened and tested' });
+    assert.equal(done.status, 200, JSON.stringify(done.body)); assert.equal(done.data.stage, 'resolved'); assert.equal(done.data.reportedBy, 'Ana Cruz');
+  });
+
+  await t.test('7. no damage reported: no work order (and an unticked damage check must be confirmed first)', async () => {
+    const before = await count({});
+    const mk = await sup.post('/api/housekeeping/tasks', { roomNumber: '105', assigneeId: joy.id, type: 'Recleaning', priority: 'Normal' });
+    assert.equal(mk.status, 201, JSON.stringify(mk.body));
+    const id = mk.data.id;
+    assert.equal((await hk2.post(`/api/housekeeping/tasks/${id}/start`)).status, 200);
+    const sub = await hk2.post(`/api/housekeeping/tasks/${id}/submit`, {});
+    assert.equal(sub.status, 200); assert.deepEqual(sub.data.tickets, []);
+    const unconfirmed = await sup.post(`/api/housekeeping/tasks/${id}/review`, { decision: 'reclean', checklist: [true, true, true, true, false] });
+    assert.equal(unconfirmed.status, 422); assert.equal(unconfirmed.error.code, 'REPAIR_CONFIRMATION_REQUIRED');
+    assert.deepEqual(unconfirmed.error.details.checks, ['No damage or maintenance issues']);
+    assert.equal((await M.HousekeepingTask.findById(id)).status, 'Ready for Inspection', 'nothing changed');
+    const ok = await sup.post(`/api/housekeeping/tasks/${id}/review`, { decision: 'reclean', checklist: [true, true, true, true, false], noRepairNeeded: ['No damage or maintenance issues'], note: 'Only a stain' });
+    assert.equal(ok.status, 200, JSON.stringify(ok.body));
+    assert.equal((await M.HousekeepingTask.findById(id)).inspections[0].checklist[4].repair, 'not needed');
+    assert.equal((await sup.post(`/api/housekeeping/tasks/${id}/review`, { decision: 'reclean', checklist: [true, true, true, false, true] })).status, 409, 'other unticked items need no confirmation (task already returned)');
+    assert.equal((await hk2.post(`/api/housekeeping/tasks/${id}/submit`, {})).status, 200);
+    assert.equal((await sup.post(`/api/housekeeping/tasks/${id}/review`, { decision: 'approve', checklist: [true, true, true, true, true] })).status, 200);
+    // checkout inspection with nothing broken: missing items are charges, not maintenance work
+    const res = (await fd.get('/api/reservations/SSR-0718')).data;
+    const co = await fd.post('/api/reservations/SSR-0718/checkout/start', { method: 'Cash', amount: res.total - res.paid });
+    assert.equal(co.status, 200, JSON.stringify(co.body));
+    const st = await room(hk2, '203');
+    const ins = await hk2.post(`/api/inspections/${st.stay.inspectionId}/submit`, { checklist: [true, true, true, true, false, true], findings: [{ category: 'Missing Item', item: 'Bath towel', qty: 1, cost: 150 }] });
+    assert.equal(ins.status, 200, JSON.stringify(ins.body)); assert.deepEqual(ins.data.tickets, []); assert.equal(ins.data.incidents.length, 1);
+    assert.equal(await count({}), before, 'no work order was created');
+  });
+
+  let aircon;
+  await t.test('9 (setup). an issue reported directly before checkout', async () => {
+    const r = await hk2.post('/api/maintenance', { roomNumber: '304', category: 'Air-conditioning', item: 'Aircon', description: 'Aircon is not cooling the room.', clientRequestId: 'o-aircon-0001' });
+    assert.equal(r.status, 201, JSON.stringify(r.body)); assert.equal(r.data.reused, false);
+    aircon = r.data.id;
+    const same = await hk2.post('/api/maintenance', { roomNumber: '304', category: 'Air-conditioning', item: 'Air-conditioning', description: 'Room is warm, air-conditioning weak.' });
+    assert.equal(same.status, 200); assert.equal(same.data.id, aircon); assert.equal(same.data.reused, true);
+    assert.equal(await count({ roomNumber: '304' }), 1);
+  });
+
+  let lock;
+  await t.test('3 + 5 + 6 + 9. housekeeper checkout inspection: equipment check, Other Incident repair, same issue reused', async () => {
+    assert.equal((await fd.post('/api/reservations/SSR-0715/checkout/start', { method: 'Cash', amount: 0 })).status, 200);
+    const st = await room(hk, '304'); const inspId = st.stay.inspectionId;
+    const url = `/api/inspections/${inspId}/submit`;
+    // 5: unticking "TV, aircon and appliances working" alone does not create a ticket; staff must say whether it needs repair
+    const bare = await hk.post(url, { checklist: [true, true, false, true, true, true] });
+    assert.equal(bare.status, 422); assert.equal(bare.error.code, 'REPAIR_CONFIRMATION_REQUIRED');
+    assert.deepEqual(bare.error.details.checks, ['TV, aircon and appliances working']);
+    assert.equal(await count({ roomNumber: '304' }), 1); assert.equal((await M.Inspection.findById(inspId)).status, 'Pending');
+    // a missing item cannot be sent to maintenance
+    assert.equal((await hk.post(url, { findings: [{ category: 'Missing Item', item: 'Hair dryer', qty: 1, cost: 900, repair: { category: 'Appliance' } }] })).status, 400);
+    const r = await hk.post(url, {
+      checklist: [true, false, false, true, true, true],
+      noRepairNeeded: ['Bathroom fittings intact'],
+      damages: [{ item: 'Air-con unit', category: 'Air-conditioning', description: 'Air-con unit blows warm air only.', check: 'TV, aircon and appliances working', reportedBy: joy.id }],
+      findings: [
+        { category: 'Other Incident', item: 'Balcony door lock', description: 'Guest forced the balcony door; the lock no longer latches.', qty: 1, cost: 0, repair: { category: 'Furniture / Fixture', priority: 'High' } },
+        { category: 'Other Incident', item: 'Noise complaint', description: 'Loud party reported by neighbours.', qty: 1, cost: 500 },
+        { category: 'Missing Item', item: 'Bath towel', qty: 1, cost: 150 }
+      ]
+    });
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    assert.equal(r.data.incidents.length, 3);
+    assert.equal(r.data.tickets.length, 2, 'aircon (reused) and the lock; the noise complaint and the towel are not maintenance work');
+    const ac = r.data.tickets.find(x => x.id === aircon); lock = r.data.tickets.find(x => x.id !== aircon).id;
+    assert.ok(ac && ac.reused, '9: the open aircon ticket is reused');
+    assert.equal(await count({ roomNumber: '304' }), 2);
+    let d = await doc(aircon);
+    assert.equal(String(d.reportedBy), JOY, 'original reporter kept'); assert.equal(d.source, 'report');
+    assert.equal(merges(d).length, 2); assert.match(merges(d)[1].what, /checkout inspection \(Room 304, booking SSR-0715\)/); assert.equal(merges(d)[1].byName, 'Ana Cruz');
+    assert.equal(String(d.inspection), inspId, 'a missing inspection link is filled in; nothing else is overwritten');
+    d = await doc(lock);
+    const lockInc = r.data.incidents.find(i => i.item === 'Balcony door lock');
+    assert.equal(d.roomNumber, '304'); assert.equal(d.item, 'Balcony door lock'); assert.equal(d.category, 'Furniture / Fixture'); assert.equal(d.suggestedPriority, 'High');
+    assert.equal(String(d.reportedBy), ANA); assert.equal(d.source, 'checkout');
+    assert.equal(String(d.inspection), inspId, 'linked to the checkout inspection'); assert.equal(String(d.incident), lockInc._id, 'linked to the incident');
+    const hkTask = await M.HousekeepingTask.findOne({ inspection: inspId }); assert.equal(String(d.task), String(hkTask._id));
+    const saved = await M.Inspection.findById(inspId);
+    assert.equal(saved.checklist[1].repair, 'not needed'); assert.equal(saved.checklist[2].repair, 'reported');
+    assert.equal((await hk.post(url, {})).status, 409); assert.equal(await count({ roomNumber: '304' }), 2, 'no duplicates on retry');
+    // maintenance sees both and processes them (the guest is still in the room, so the room is unchanged)
+    await maintenanceSees(lock); await maintenanceSees(aircon);
+    assert.equal((await assessAndProcess(lock)).status, 'Repair in progress');
+    assert.equal((await assessAndProcess(aircon)).status, 'Repair in progress');
+    assert.equal((await room(fd, '304')).status, 'occupied');
+  });
+
+  await t.test('4. supervisor checkout inspection: damage with a guest charge becomes a work order', async () => {
+    assert.equal((await fd.post('/api/reservations/SSR-0713/checkout/start', { method: 'Cash', amount: 0 })).status, 200);
+    const st = await room(sup, '305'); const inspId = st.stay.inspectionId;
+    const before = await count({ roomNumber: '305' });
+    const r = await sup.post(`/api/inspections/${inspId}/submit`, {
+      checklist: [false, true, true, true, true, true],
+      damages: [{ item: 'Desk chair', category: 'Furniture / Fixture', description: 'Desk chair leg is cracked.', charge: 400, check: 'Walls, furniture and fixtures undamaged', reportedBy: ana.id }]
+    });
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    assert.equal(r.data.tickets.length, 1); assert.equal(await count({ roomNumber: '305' }), before + 1);
+    const chairInc = r.data.incidents.find(i => i.item === 'Desk chair');
+    assert.equal(chairInc.category, 'Damaged Item'); assert.equal(chairInc.cost, 400);
+    const d = await doc(r.data.tickets[0].id);
+    assert.equal(String(d.reportedBy), LIZA); assert.equal(d.reportedByName, 'Liza Mendoza'); assert.equal(d.roomNumber, '305');
+    assert.equal(String(d.inspection), inspId); assert.equal(String(d.incident), chairInc._id); assert.equal(d.source, 'checkout'); assert.equal(d.stage, 'assessment');
+    await maintenanceSees(String(d._id));
+    assert.equal((await assessAndProcess(String(d._id))).reportedBy, 'Liza Mendoza');
+  });
+
+  await t.test('simultaneous reports of the same issue from different staff create one work order', { skip: !require('../src/config/db').supportsTransactions() && 'needs MongoDB transactions (Atlas)' }, async () => {
+    const before = await count({ roomNumber: '205' });
+    const reqs = [];
+    for (let i = 0; i < 4; i++) for (const [c, item] of [[hk, 'Wardrobe hinge'], [hk2, 'wardrobe HINGE'], [sup, 'Hinge']])
+      reqs.push(c.post('/api/maintenance', { roomNumber: '205', category: 'Furniture / Fixture', item, description: 'Wardrobe door hinge is loose.' }));
+    const res = await Promise.all(reqs);
+    assert.ok(res.every(r => r.status === 200 || r.status === 201), res.map(r => r.status).join(','));
+    assert.equal(await count({ roomNumber: '205' }), before + 1, 'one work order, not twelve');
+    assert.equal(res.filter(r => r.status === 201).length, 1);
+    assert.equal(new Set(res.map(r => r.data.id)).size, 1);
+    const d = await doc(res[0].data.id);
+    assert.equal(merges(d).length, 11, 'every other report is in its history');
+    assert.equal(JSON.stringify(d.toJSON()).includes('mergedKeys'), false, 'internal keys are not sent to the browser');
+  });
+
+  await t.test('matching keeps unrelated items apart and joins reworded ones', () => {
+    const { sameIssue } = require('../src/services/maintenanceService');
+    const tk = (item, category = 'Plumbing', issue = item) => ({ item, issue, category });
+    const same = (item, t, category = t.category, description = '') => sameIssue({ item, category, description }, t);
+    assert.ok(same('Faucet', tk('Bathroom faucet'))); assert.ok(same('Bathroom tap', tk('Bathroom faucet')));
+    assert.ok(same('AC', tk('Aircon', 'Air-conditioning'))); assert.ok(same('Air-con unit', tk('Aircon', 'Air-conditioning')));
+    assert.ok(same('Lamp', tk('Bedside lamp', 'Electrical')));
+    assert.ok(!same('Bathroom drain', tk('Bathroom faucet'))); assert.ok(!same('Reading lamp', tk('Bedside lamp', 'Electrical')));
+    assert.ok(!same('Bathroom', tk('Bathroom faucet')), 'a location alone is not an issue');
+    assert.ok(!same('Shower head', tk('Bathroom faucet')));
+    assert.ok(!same('TV remote', tk('TV', 'Appliance')), 'a part of an appliance is a different item');
+    assert.ok(!same('Door', tk('Balcony door lock', 'Furniture / Fixture'))); assert.ok(same('Lock', tk('Balcony door lock', 'Furniture / Fixture')));
+    assert.ok(!same('Big mirror', tk('Small mirror', 'Furniture / Fixture')));
+    // older tickets without an item name are matched by title and category
+    assert.ok(same('Bathroom faucet', tk('', 'Plumbing', 'Loose bathroom faucet')));
+    assert.ok(!same('Bathroom faucet', tk('', 'Plumbing', 'Loose bathroom faucet'), 'Furniture / Fixture'));
   });
 });
 
